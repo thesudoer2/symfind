@@ -75,7 +75,7 @@ int main(int argc, char **argv)
     // Parse configuration file
     std::string err_msg;
     auto config_parser = std::make_shared<SymFind::ConfigParser>();
-    bool parse_res = config_parser->parse(config_path, &err_msg);
+    bool parse_res = config_parser->parse(options.config_file.empty() ? config_path : options.config_file, &err_msg);
 
     if (!parse_res)
     {

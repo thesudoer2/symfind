@@ -86,8 +86,8 @@ bool JsonParser::parse(std::string *err_msg) noexcept
     FileWrapper file;
     if (bool open_res = file.open(_json_path, "r"); !open_res)
     {
-        std::cerr << "SymFind::JsonParser -- Opening file failed: " << std::strerror(file.get_errno()) << '\n';
-        exit(EXIT_FAILURE);
+        SET_ERR_MSG(err_msg, _json_path + ": " + std::strerror(file.get_errno()));
+        return false;
     }
 
     try
@@ -96,7 +96,7 @@ bool JsonParser::parse(std::string *err_msg) noexcept
     }
     catch (const std::exception &ex)
     {
-        *err_msg = ex.what();
+        SET_ERR_MSG(err_msg, ex.what());
         return false;
     }
 

@@ -51,6 +51,9 @@ Options:
     -s, --scan-path <path>
         Set root directory to search symbols (default is '/').
 
+    --config <path>
+        Read settings from this file (default is /etc/symfind/symfind.conf).
+
     -d, --debug
         Be verbose and show more logs.
 
@@ -172,9 +175,15 @@ bool parse_arguments(int argc, char **argv, ProgramOptions &options) noexcept //
                 return false;
             }
 
+            if (i + 1 >= argc)
+            {
+                std::cerr << "ERROR: --running-method option requires a value\n";
+                return false;
+            }
+
             std::string running_method_str = argv[++i]; // NOLINT
             auto parsed_running_method = parse_running_method(running_method_str);
-            if ((bool)(parsed_running_method & RunningMethod_NOT_SET))
+            if (parsed_running_method == RunningMethod_NOT_SET)
             {
                 std::cerr << "ERROR: Invalid running method: " << running_method_str << '\n';
                 return false;
@@ -236,6 +245,18 @@ bool parse_arguments(int argc, char **argv, ProgramOptions &options) noexcept //
             continue;
         }
 
+        if (arg == "--config")
+        {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0')
+            {
+                std::cerr << "ERROR: --config option requires a file path\n";
+                return false;
+            }
+
+            options.config_file = argv[++i];
+            continue;
+        }
+
         // scan path
         if (arg == "-s" || arg == "--scan-path")
         {
@@ -253,6 +274,7 @@ bool parse_arguments(int argc, char **argv, ProgramOptions &options) noexcept //
         if (arg == "-d" || arg == "--debug")
         {
             options.debug_mode = true;
+            continue;
         }
 
         // positional symbol

@@ -31,24 +31,26 @@ bool ConfigParser::parse(const std::string &config_file, std::string *err_msg) n
     std::string jp_err_msg;
     if (bool parse_res = json_parser.parse(&jp_err_msg); !parse_res)
     {
-        *err_msg = jp_err_msg;
+        SET_ERR_MSG(err_msg, jp_err_msg);
         return false;
     }
 
     auto [validation_status, validation_err_msg] = validate_config(json_parser);
     if (!validation_status)
     {
-        *err_msg = validation_err_msg;
+        SET_ERR_MSG(err_msg, validation_err_msg);
         return false;
     }
 
-    auto [extraction_status, extraction_err_msg] = extract_config(json_parser);
+    ConfigParser candidate;
+    auto [extraction_status, extraction_err_msg] = candidate.extract_config(json_parser);
     if (!extraction_status)
     {
-        *err_msg = extraction_err_msg;
+        SET_ERR_MSG(err_msg, extraction_err_msg);
         return false;
     }
 
+    *this = std::move(candidate);
     return true;
 }
 
@@ -113,7 +115,7 @@ void generate_conf_block_string_list(std::string &obstack, const std::vector<std
 void generate_conf_block_string(std::string &obstack, const std::string &string)
 {
     obstack += string;
-    obstack += "\0\0";
+    obstack.append(2, '\0');
 }
 
 void ConfigParser::generate_conf_block() noexcept
@@ -166,11 +168,11 @@ expected<bool, std::string> to_bool(const std::string &str)
 void break_string(std::vector<std::string> &list, const std::string &str)
 {
     std::string extracted_str;
-    extracted_str.resize(str.size());
+    extracted_str.reserve(str.size());
 
     for (char ch : str) // NOLINT(readability-identifier-length)
     {
-        if (std::isspace(ch) != 0)
+        if (std::isspace(static_cast<unsigned char>(ch)) != 0)
         {
             if (!extracted_str.empty())
             {
@@ -196,7 +198,7 @@ void list_to_upper(std::vector<std::string> &list) noexcept
     {
         for (char &ch : str)
         {
-            ch = (char)toupper(ch);
+            ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
         }
     }
 }
@@ -223,18 +225,10 @@ std::pair<bool, std::string> ConfigParser::store_config(const std::string &key, 
     }
     else if (key == DATABASE_PATH_CONFIG)
     {
-        if (!value.empty())
-        {
-            return {true, ""};
-        }
         _database_path = value;
     }
     else if (key == DATABASE_SCAN_PATH_CONFIG)
     {
-        if (!value.empty())
-        {
-            return {true, ""};
-        }
         _database_scan_path = value;
     }
     else if (key == PRUNE_FS_CONFIG)
@@ -272,6 +266,7 @@ const std::string &ConfigParser::get_database_path() const noexcept
 void ConfigParser::set_database_scan_path(std::string scan_root_path) noexcept
 {
     _database_scan_path = std::move(scan_root_path);
+    generate_conf_block();
 }
 
 const std::string &ConfigParser::get_database_scan_path() const noexcept

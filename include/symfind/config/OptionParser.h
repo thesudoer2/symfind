@@ -48,6 +48,7 @@ struct ProgramOptions
     StringComparatorType search_type = StringComparatorType_NOT_SET;
     SymbolDefinitionToPrint visibility = SymbolDefinitionToPrint_NOT_SET;
     std::filesystem::path scan_root_path{};
+    std::string config_file;
     std::string symbol;
     bool debug_mode = false;
     bool show_version = false;
