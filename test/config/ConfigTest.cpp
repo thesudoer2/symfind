@@ -44,7 +44,9 @@ TEST_F(ConfigTest, ReadsPathsBooleansAndWhitespaceSeparatedPruningLists)
         "prunefs": " ext4\tproc  tmpfs ",
         "prunepaths": " /proc  /sys",
         "prunenames": ".git cache "
-    })"), &error)) << error;
+    })"),
+                           &error))
+        << error;
     EXPECT_EQ(conf.get_database_path(), "/tmp/symbols.db");
     EXPECT_EQ(conf.get_database_scan_path(), "/usr/lib");
     EXPECT_TRUE(conf.get_prune_bind_mounts());
@@ -64,8 +66,11 @@ TEST_F(ConfigTest, ReportsMissingAndMalformedFiles)
 
 TEST_F(ConfigTest, ValidatesKeysTypesAndBooleanValues)
 {
-    for (auto input : {"[]", R"({"unknown": "value"})", R"({"prunenames": []})",
-                       R"({"prune_bind_mounts": "maybe"})", R"({"debug_pruning": "maybe"})"})
+    for (auto input : {"[]",
+                       R"({"unknown": "value"})",
+                       R"({"prunenames": []})",
+                       R"({"prune_bind_mounts": "maybe"})",
+                       R"({"debug_pruning": "maybe"})"})
     {
         error.clear();
         EXPECT_FALSE(conf.parse(write_config(input), &error)) << input;
@@ -89,7 +94,8 @@ TEST_F(ConfigTest, FailedReloadPreservesPreviousSettingsAndSuccessfulReloadRepla
 
 TEST_F(ConfigTest, JsonItemsRetainTheirParsedTypes)
 {
-    JsonParser json(write_config(R"({"array": [], "boolean": true, "float": 3.2, "integer": 3, "null": null, "string": "value"})"));
+    JsonParser json(
+        write_config(R"({"array": [], "boolean": true, "float": 3.2, "integer": 3, "null": null, "string": "value"})"));
     ASSERT_TRUE(json.parse(&error)) << error;
     EXPECT_TRUE(json.is_structured());
     EXPECT_TRUE(json.is_object());
@@ -100,12 +106,18 @@ TEST_F(ConfigTest, JsonItemsRetainTheirParsedTypes)
         const auto value = item.value();
         EXPECT_FALSE(value.is_binary());
         EXPECT_FALSE(value.is_discarded());
-        if (item.key() == "array") EXPECT_TRUE(value.is_array());
-        if (item.key() == "boolean") EXPECT_TRUE(value.is_boolean());
-        if (item.key() == "float") EXPECT_TRUE(value.is_number() && value.is_number_float());
-        if (item.key() == "integer") EXPECT_TRUE(value.is_number_integer() && value.is_number_unsigned());
-        if (item.key() == "null") EXPECT_TRUE(value.is_null());
-        if (item.key() == "string") EXPECT_TRUE(value.is_string() && value.is_primitive());
+        if (item.key() == "array")
+            EXPECT_TRUE(value.is_array());
+        if (item.key() == "boolean")
+            EXPECT_TRUE(value.is_boolean());
+        if (item.key() == "float")
+            EXPECT_TRUE(value.is_number() && value.is_number_float());
+        if (item.key() == "integer")
+            EXPECT_TRUE(value.is_number_integer() && value.is_number_unsigned());
+        if (item.key() == "null")
+            EXPECT_TRUE(value.is_null());
+        if (item.key() == "string")
+            EXPECT_TRUE(value.is_string() && value.is_primitive());
     }
     EXPECT_EQ(visited, 6U);
 }

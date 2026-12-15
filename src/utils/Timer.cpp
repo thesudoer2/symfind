@@ -6,6 +6,7 @@ namespace SymFind
 void Timer::start() noexcept
 {
     _start = Clock::now();
+    _stopped = false;
 }
 
 void Timer::stop() noexcept

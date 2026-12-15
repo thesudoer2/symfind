@@ -27,38 +27,15 @@
 #include <symfind/filesystem/FSScanner.h>
 #include <symfind/filesystem/FileWrapper.h>
 
+#include "TestDirectory.h"
+
 namespace SymFind
 {
 
 namespace
 {
 
-// Creates a unique, writable temp directory for a test and removes it (with
-// everything inside) when the guard goes out of scope.
-std::filesystem::path MakeTempDir()
-{
-    const std::filesystem::path base = std::filesystem::temp_directory_path();
-    for (int attempt = 0; attempt < 100; ++attempt)
-    {
-        const auto candidate = base / ("symfind_builderutils_test_" + std::to_string(::getpid()) + "_" + std::to_string(attempt));
-        std::error_code ec;
-        if (std::filesystem::create_directories(candidate, ec))
-        {
-            return candidate;
-        }
-    }
-    return base;
-}
-
-struct TempDirGuard
-{
-    std::filesystem::path path{MakeTempDir()};
-    ~TempDirGuard()
-    {
-        std::error_code ec;
-        std::filesystem::remove_all(path, ec);
-    }
-};
+using TempDirGuard = SymFind::Test::Directory;
 
 // Reads an entire file into a std::string, preserving embedded NUL bytes.
 std::string ReadFileAsString(const std::filesystem::path &file_path)

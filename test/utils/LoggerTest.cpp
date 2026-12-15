@@ -25,8 +25,11 @@ TEST(LoggerTest, WritesCompleteSeverityTaggedLinesAcrossThreads)
         lines.push_back(std::move(line));
     }
     std::ranges::sort(lines);
-    EXPECT_EQ(lines, (std::vector<std::string>{"DEBUG: first worker done", "DEBUG: second worker done",
-                                              "ERROR: opening database", "WARNING: configuration changed"}));
+    EXPECT_EQ(lines,
+              (std::vector<std::string>{"DEBUG: first worker done",
+                                        "DEBUG: second worker done",
+                                        "ERROR: opening database",
+                                        "WARNING: configuration changed"}));
 }
 
 } // namespace SymFind

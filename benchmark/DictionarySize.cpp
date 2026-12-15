@@ -15,8 +15,16 @@ namespace
 
 std::string make_sample(std::mt19937 &random)
 {
-    constexpr std::array modules{"database", "filesystem", "network", "messaging", "configuration",
-                                 "customer", "task", "container", "inventory", "reporting"};
+    constexpr std::array modules{"database",
+                                 "filesystem",
+                                 "network",
+                                 "messaging",
+                                 "configuration",
+                                 "customer",
+                                 "task",
+                                 "container",
+                                 "inventory",
+                                 "reporting"};
     constexpr std::array types{"iterator", "provider", "entry", "builder", "cursor", "channel", "manager"};
     constexpr std::array verbs{"next", "advance", "find", "store", "load", "reset", "merge"};
     auto module = modules[random() % modules.size()];
@@ -28,7 +36,14 @@ std::string make_sample(std::mt19937 &random)
     auto verb = verbs[random() % verbs.size()];
     auto parameter = types[random() % types.size()];
     return std::format("org::{}::{}_{}<org::{}::{}_{:08x}>::{}(unsigned long, {} const&)",
-                       module, type, variant, inner_module, inner_type, identifier, verb, parameter);
+                       module,
+                       type,
+                       variant,
+                       inner_module,
+                       inner_type,
+                       identifier,
+                       verb,
+                       parameter);
 }
 
 } // namespace
@@ -71,7 +86,8 @@ int main()
         const auto training_ms =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         CompressionOptions compression{DictionaryBuilder::create_compression_dictionary(bytes.data(), bytes.size())};
-        DecompressionOptions decompression{DictionaryBuilder::create_decompression_dictionary(bytes.data(), bytes.size())};
+        DecompressionOptions decompression{
+            DictionaryBuilder::create_decompression_dictionary(bytes.data(), bytes.size())};
         std::string compressed;
         std::string restored;
         if (!compression.cdict || !decompression.ddict ||
@@ -83,6 +99,10 @@ int main()
             return EXIT_FAILURE;
         }
         std::cout << std::format("{} KiB limit | {:6} dictionary | {:6} compressed | {:6} total | {:.1f} ms train\n",
-                                 kib, bytes.size(), compressed.size(), bytes.size() + compressed.size(), training_ms);
+                                 kib,
+                                 bytes.size(),
+                                 compressed.size(),
+                                 bytes.size() + compressed.size(),
+                                 training_ms);
     }
 }

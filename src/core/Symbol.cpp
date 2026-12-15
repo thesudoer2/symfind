@@ -36,6 +36,8 @@ std::string symbol_type_to_str(SymbolType sym_type) noexcept
         return "FUNCTION";
     case SymbolType::RELOC_SYM:
         return "RELOCATION_SYMBOL";
+    case SymbolType::FILE_SYM:
+        return "FILE_SYMBOL";
     default:
         return "INVALID";
     }

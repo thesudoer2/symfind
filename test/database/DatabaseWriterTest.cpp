@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -12,38 +13,15 @@
 #include <symfind/database/DatabaseWriter.h>
 #include <symfind/filesystem/FileWrapper.h>
 
+#include "TestDirectory.h"
+
 namespace SymFind
 {
 
 namespace
 {
 
-// Creates a unique, writable temp directory for a test and removes it (with
-// everything inside) when the guard goes out of scope.
-std::filesystem::path MakeTempDir()
-{
-    const std::filesystem::path base = std::filesystem::temp_directory_path();
-    for (int attempt = 0; attempt < 100; ++attempt)
-    {
-        const auto candidate = base / ("symfind_writer_test_" + std::to_string(::getpid()) + "_" + std::to_string(attempt));
-        std::error_code ec;
-        if (std::filesystem::create_directories(candidate, ec))
-        {
-            return candidate;
-        }
-    }
-    return base;
-}
-
-struct TempDirGuard
-{
-    std::filesystem::path path{MakeTempDir()};
-    ~TempDirGuard()
-    {
-        std::error_code ec;
-        std::filesystem::remove_all(path, ec);
-    }
-};
+using TempDirGuard = SymFind::Test::Directory;
 
 // Reads an entire file into a std::string, preserving embedded NUL bytes.
 std::string ReadFileAsString(const std::filesystem::path &file_path)
@@ -214,6 +192,33 @@ TEST(DatabaseWriterTest, WriteToUnopenableDatabaseWithNullErrMsgDoesNotCrash)
     FileWrapper::Offset_t offset{0};
     EXPECT_FALSE(DatabaseWriter::write_database_buffer(writer, "x", 1, offset, nullptr));
     EXPECT_EQ(offset, 0u);
+}
+
+TEST(DatabaseWriterTest, RejectsOffsetOverflowBeforeWriting)
+{
+    TempDirGuard directory;
+    DatabaseWriter writer((directory.path / "limit.db").string());
+    ASSERT_TRUE(writer);
+    FileWrapper::Offset_t offset = std::numeric_limits<FileWrapper::Offset_t>::max() - 1;
+    std::string error;
+    EXPECT_FALSE(DatabaseWriter::write_database_buffer(writer, "ab", 2, offset, &error));
+    EXPECT_NE(error.find("offset limit"), std::string::npos);
+    EXPECT_EQ(offset, std::numeric_limits<FileWrapper::Offset_t>::max() - 1);
+    EXPECT_EQ(std::filesystem::file_size(directory.path / "limit.db"), 0U);
+}
+
+TEST(DatabaseWriterTest, PreservesTheOffsetAfterAFailedWrite)
+{
+    DatabaseWriter writer("/dev/full");
+    if (!writer)
+    {
+        GTEST_SKIP() << "/dev/full is unavailable";
+    }
+    FileWrapper::Offset_t offset = 0;
+    std::string error;
+    EXPECT_FALSE(DatabaseWriter::write_database_buffer(writer, "ab", 2, offset, &error));
+    EXPECT_EQ(offset, 0U);
+    EXPECT_FALSE(error.empty());
 }
 
 } // namespace SymFind

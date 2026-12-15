@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
-#include <filesystem>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <vector>
@@ -28,8 +28,9 @@ protected:
     {
         std::filesystem::create_directory(scan_root);
         std::filesystem::copy_file(SYMFIND_ELF_FIXTURE, scan_root / "fixture.o");
-        std::ofstream(config) << nlohmann::json{
-            {"database_path", database}, {"database_scan_path", scan_root}, {"prune_bind_mounts", "false"}};
+        std::ofstream(config) << nlohmann::json{{"database_path", database},
+                                                {"database_scan_path", scan_root},
+                                                {"prune_bind_mounts", "false"}};
     }
 
     struct Result
@@ -60,8 +61,11 @@ protected:
             return {};
         }
         pid_t child{};
-        int spawn_error = posix_spawn_file_actions_addopen(
-            &actions, STDOUT_FILENO, capture.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        int spawn_error = posix_spawn_file_actions_addopen(&actions,
+                                                           STDOUT_FILENO,
+                                                           capture.c_str(),
+                                                           O_WRONLY | O_CREAT | O_TRUNC,
+                                                           0600);
         if (spawn_error == 0)
         {
             spawn_error = posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
@@ -124,8 +128,8 @@ TEST_F(CommandLineTest, BuildsAndQueriesTheIndexWithTheScanTreeUnavailable)
 
 TEST_F(CommandLineTest, FreeRunHonorsRuntimeAndDefinedFilters)
 {
-    auto runtime = run({"-m", "free_run", "-s", scan_root.string(), "--symbol-visibility", "runtime",
-                        "-r", "^symfind_"});
+    auto runtime =
+        run({"-m", "free_run", "-s", scan_root.string(), "--symbol-visibility", "runtime", "-r", "^symfind_"});
     ASSERT_EQ(runtime.status, 0) << runtime.output;
     EXPECT_NE(runtime.output.find("symfind_imported"), std::string::npos);
     EXPECT_EQ(runtime.output.find("symfind_exported"), std::string::npos);
@@ -228,7 +232,8 @@ TEST_F(CommandLineTest, IncrementalBuildReusesUnchangedFilesAndReindexesChanges)
 
     std::filesystem::remove(scan_root / "removed.o");
     std::filesystem::copy_file(SYMFIND_UPDATED_ELF_FIXTURE, scan_root / "added.o");
-    std::filesystem::copy_file(SYMFIND_UPDATED_ELF_FIXTURE, scan_root / "fixture.o",
+    std::filesystem::copy_file(SYMFIND_UPDATED_ELF_FIXTURE,
+                               scan_root / "fixture.o",
                                std::filesystem::copy_options::overwrite_existing);
     build = run({"-m", "build_db", "--debug"});
     ASSERT_EQ(build.status, 0) << build.output;
@@ -258,8 +263,9 @@ TEST_F(CommandLineTest, CanReadLegacyIndexAndRebuildItWithoutCachedFingerprints)
         ASSERT_TRUE(file.write(reinterpret_cast<const char *>(&header), sizeof(header)));
     }
     const auto &trigrams = header.trigram_index_hdr;
-    std::filesystem::resize_file(database, static_cast<std::uint64_t>(trigrams.trigram_postings_compressed_offset) +
-                                           trigrams.trigram_postings_compressed_length);
+    std::filesystem::resize_file(database,
+                                 static_cast<std::uint64_t>(trigrams.trigram_postings_compressed_offset) +
+                                     trigrams.trigram_postings_compressed_length);
     const auto legacy = run({"symfind_exported"});
     ASSERT_EQ(legacy.status, 0) << legacy.output;
     EXPECT_NE(legacy.output.find("fixture.o"), std::string::npos);
@@ -283,6 +289,21 @@ TEST_F(CommandLineTest, FailedPublicationLeavesDestinationAndRemovesTemporaryFil
     {
         EXPECT_FALSE(entry.path().filename().string().starts_with("symbols.db.tmp."));
     }
+}
+
+TEST_F(CommandLineTest, DebugReportsRejectedElfInputsAndMissingScanDirectories)
+{
+    std::ofstream(scan_root / "invalid.o") << "ordinary text";
+    auto free_run = run({"-m", "free_run", "--debug", "symfind_exported"});
+    ASSERT_EQ(free_run.status, 0) << free_run.output;
+    EXPECT_NE(free_run.output.find("fixture.o"), std::string::npos);
+    EXPECT_NE(free_run.output.find("DEBUG: Parsing " + (scan_root / "invalid.o").string()), std::string::npos);
+    auto build = run({"-m", "build_db", "--debug"});
+    ASSERT_EQ(build.status, 0) << build.output;
+    EXPECT_NE(build.output.find("DEBUG: Parsing " + (scan_root / "invalid.o").string()), std::string::npos);
+    const auto missing = run({"-m", "free_run", "-s", (scan_root / "missing").string(), "symfind_exported"});
+    EXPECT_EQ(missing.status, 1);
+    EXPECT_NE(missing.output.find("Filesystem scan failed"), std::string::npos);
 }
 
 } // namespace SymFind

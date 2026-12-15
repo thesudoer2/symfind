@@ -30,8 +30,9 @@ TEST(OptionParserTest, DefaultsToDefinedExactDatabaseLookup)
 TEST(OptionParserTest, AcceptsFreeRunWithDebugConfigurationAndRegex)
 {
     ProgramOptions options;
-    ASSERT_TRUE(parse_options(options, {"-m", "free_run", "-s", "/tmp", "--config", "my.conf", "-d", "-r",
-                                        "--symbol-visibility", "both", "^sym"}));
+    ASSERT_TRUE(parse_options(
+        options,
+        {"-m", "free_run", "-s", "/tmp", "--config", "my.conf", "-d", "-r", "--symbol-visibility", "both", "^sym"}));
     EXPECT_EQ(options.running_method, RunningMethod_FREE_RUN);
     EXPECT_EQ(options.scan_root_path, "/tmp");
     EXPECT_EQ(options.config_file, "my.conf");
@@ -58,14 +59,36 @@ TEST(OptionParserTest, HandlesBuildModeHelpVersionAndFuzzyShortcut)
 
 TEST(OptionParserTest, RejectsInvalidAndIncompleteArguments)
 {
-    for (const auto arguments : {
-             std::initializer_list<std::string>{}, {"-m"}, {"-m", "other"}, {"--config"}, {"-s"},
-             {"--search-type"}, {"--search-type", "x"}, {"--symbol-visibility"}, {"--symbol-visibility", "x"},
-             {"-m", "read_db", "-m", "read_db"}, {"x", "y"}, {"--unknown"}, {"--debug"}})
+    for (const auto arguments : {std::initializer_list<std::string>{},
+                                 {"-m"},
+                                 {"-m", "other"},
+                                 {"--config"},
+                                 {"-s"},
+                                 {"--search-type"},
+                                 {"--search-type", "x"},
+                                 {"--symbol-visibility"},
+                                 {"--symbol-visibility", "x"},
+                                 {"-m", "read_db", "-m", "read_db"},
+                                 {"x", "y"},
+                                 {"--unknown"},
+                                 {"--debug"}})
     {
         ProgramOptions options;
         EXPECT_FALSE(parse_options(options, arguments));
     }
+}
+
+TEST(OptionParserTest, RecognizesNamedSearchModesAndLegacyVisibilityAliases)
+{
+    EXPECT_EQ(parse_search_type("default"), StringComparatorType_DEFAULT);
+    EXPECT_EQ(parse_search_type("regex"), StringComparatorType_REGEX);
+    EXPECT_EQ(parse_search_type("fuzzy"), StringComparatorType_FUZZY);
+    EXPECT_EQ(parse_visibility("only_defined"), SymbolDefinitionToPrint_ONLYDEFINED);
+    EXPECT_EQ(parse_visibility("only_runtime"), SymbolDefinitionToPrint_ONLYRUNTIME);
+    EXPECT_EQ(parse_visibility("show_both"), SymbolDefinitionToPrint_SHOWFULL);
+    ProgramOptions options;
+    EXPECT_TRUE(parse_options(options, {"--scan-path", "/ignored-in-read-mode", "malloc"}));
+    EXPECT_TRUE(options.scan_root_path.empty());
 }
 
 } // namespace SymFind

@@ -201,8 +201,8 @@ TEST(FSScannerTest, RescansWithoutDuplicatesAndHonorsBothPruningLists)
     ASSERT_EQ(::mkfifo((root / "pipe.o").c_str(), 0600), 0);
     auto config = directory.path / "config";
     std::ofstream(config) << nlohmann::json{{"prunenames", "skip-name"},
-                                          {"debug_pruning", "true"},
-                                          {"prunepaths", (root / "skip-path").string()}};
+                                            {"debug_pruning", "true"},
+                                            {"prunepaths", (root / "skip-path").string()}};
     auto conf = std::make_shared<ConfigParser>();
     ASSERT_TRUE(conf->parse(config.string(), nullptr));
     conf->set_database_scan_path(root.string());
@@ -233,6 +233,26 @@ TEST(FSScannerStringCacheTest, DeduplicatesAndRejectsUnknownIds)
     EXPECT_NE(cache.store_string("/second"), first);
     EXPECT_EQ(cache.get_string(first), "/first");
     EXPECT_TRUE(cache.get_string(100).empty());
+}
+
+TEST(FSScannerTest, TreatsARecognizedBindMountAsPruned)
+{
+    SymFind::Test::Directory directory;
+    const auto root = directory.path / "root";
+    fs::create_directory(root);
+    std::ofstream(root / "hidden.o") << "ignored";
+    const auto mountinfo = directory.path / "mountinfo";
+    std::ofstream(mountinfo) << "1 0 0:1 / / rw - ext4 /dev/base rw\n"
+                             << "2 1 0:1 /alias " << root.string() << " rw - ext4 /dev/base rw\n";
+    const auto config = directory.path / "config";
+    std::ofstream(config) << R"({"debug_pruning": "true", "prune_bind_mounts": "true"})";
+    auto conf = std::make_shared<ConfigParser>();
+    ASSERT_TRUE(conf->parse(config.string(), nullptr));
+    conf->set_database_scan_path(root.string());
+    FSScanner scanner(conf, std::make_shared<BindMount>(conf, mountinfo.string()), nullptr);
+    const auto [ok, error] = scanner.scan();
+    ASSERT_TRUE(ok) << error;
+    EXPECT_TRUE(scanner.get_found_files().empty());
 }
 
 } // namespace SymFind
