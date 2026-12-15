@@ -1,12 +1,12 @@
 github ci [done]
     - test coverage [done]
     - sanitizer [done]
-readme
+readme [done]
 logger [done]
 unit tests [done]
 performance test [done]
 ------------------------------------------------------------------------------------------------------------------------
-write readme
-how storing and finding a file and its metadata inside database happends? (a diagram or something visual that explains specifics about database details and how storing and finding object happens in it)
-flow chart of program
-sequence diagram of program
+write readme [done]
+how storing and finding a file and its metadata inside database happends? (a diagram or something visual that explains specifics about database details and how storing and finding object happens in it) [done]
+flow chart of program [done]
+sequence diagram of program [done]
