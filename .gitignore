@@ -10,6 +10,7 @@
 
 # Undo ignore for LICENSE
 !LICENSE
+!TODO
 
 # Undo ignore for Makefile
 !Makefile
@@ -30,6 +31,9 @@ RelWithDebInfo/
 target/
 build_*/
 .cache/
+coverage/
+*.gcno
+*.gcda
 
 # Object files
 *.o

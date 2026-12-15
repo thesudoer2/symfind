@@ -12,9 +12,14 @@ include(BuildTypes)
 include(Ccache)
 include(Dependencies)
 
+option(ENABLE_TESTS "Build the GoogleTest executables" OFF)
+option(ENABLE_COVERAGE "Instrument a GCC Debug build and enable coverage reports" OFF)
+if (ENABLE_COVERAGE)
+    include(Coverage)
+endif()
+
 add_subdirectory(src)
 
-option(ENABLE_TESTS "Build the GoogleTest executables" OFF)
 if (ENABLE_TESTS)
     enable_testing()
     add_subdirectory(test)
