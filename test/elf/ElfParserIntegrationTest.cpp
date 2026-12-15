@@ -18,12 +18,14 @@
 #include <symfind/elf/ElfParser.h>
 
 #include <algorithm>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <string>
 #include <vector>
+
+#include "TestDirectory.h"
+#include "TestProcess.h"
 
 namespace fs = std::filesystem;
 
@@ -33,42 +35,40 @@ namespace SymFind
 namespace
 {
 
-bool tool_available(const std::string &check_cmd)
+bool tool_available(const std::string &name)
 {
-    return std::system((check_cmd + " > /dev/null 2>&1").c_str()) == 0;
+    return SymFind::Test::run_process({name, "--version"}, "/dev/null") == 0;
 }
 
-// Writes `source` to a file and invokes `compiler` to produce `out_path`.
-// Returns false (and leaves out_path missing) if compilation failed.
 bool compile_source(const std::string &compiler,
-                     const std::string &source,
-                     const fs::path &src_path,
-                     const fs::path &out_path,
-                     const std::string &extra_flags = "")
+                    const std::string &source,
+                    const fs::path &src_path,
+                    const fs::path &out_path)
 {
     {
         std::ofstream src_file(src_path);
         src_file << source;
     }
-    std::string cmd = compiler + " -c -g0 -O0 " + extra_flags + " -o " + out_path.string() + " " + src_path.string() +
-                       " 2> /dev/null";
-    return std::system(cmd.c_str()) == 0 && fs::exists(out_path);
+    return SymFind::Test::run_process({compiler, "-c", "-g0", "-O0", "-o", out_path.string(), src_path.string()},
+                                      "/dev/null") == 0 &&
+           fs::exists(out_path);
 }
 
 bool make_archive(const fs::path &archive_path, const std::vector<fs::path> &members)
 {
-    std::string cmd = "ar rcs " + archive_path.string();
-    for (const auto &m : members)
+    std::vector<std::string> command{"ar", "rcs", archive_path.string()};
+    for (const auto &member : members)
     {
-        cmd += " " + m.string();
+        command.push_back(member.string());
     }
-    cmd += " 2> /dev/null";
-    return std::system(cmd.c_str()) == 0 && fs::exists(archive_path);
+    return SymFind::Test::run_process(std::move(command), "/dev/null") == 0 && fs::exists(archive_path);
 }
 
-std::optional<SymFind::SymbolEntry> find_symbol(const std::vector<SymFind::SymbolEntry> &symbols, const std::string &name)
+std::optional<SymFind::SymbolEntry> find_symbol(const std::vector<SymFind::SymbolEntry> &symbols,
+                                                const std::string &name)
 {
-    auto it = std::find_if(symbols.begin(), symbols.end(), [&](const SymFind::SymbolEntry &s) { return s.name == name; });
+    auto it =
+        std::find_if(symbols.begin(), symbols.end(), [&](const SymFind::SymbolEntry &s) { return s.name == name; });
     if (it == symbols.end())
     {
         return std::nullopt;
@@ -90,24 +90,15 @@ class ElfParserTest : public ::testing::Test
 protected:
     void SetUp() override
     {
-        if (!tool_available("cc --version"))
+        if (!tool_available("cc"))
         {
             GTEST_SKIP() << "No 'cc' compiler available; skipping ElfParser integration tests.";
         }
-        tmp_dir_ = fs::temp_directory_path() / fs::path("elfparser_test_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()) +
-                                                          "_" + std::to_string(reinterpret_cast<std::uintptr_t>(this)));
-        fs::create_directories(tmp_dir_);
-    }
-
-    void TearDown() override
-    {
-        std::error_code ec;
-        fs::remove_all(tmp_dir_, ec);
     }
 
     std::vector<SymFind::SymbolEntry> parse_all(const std::string &file_path,
-                                                 const SymFind::SymbolShouldBeIgnoredCallback &ignore_cb = never_ignore,
-                                                 std::string *err_msg = nullptr)
+                                                const SymFind::SymbolShouldBeIgnoredCallback &ignore_cb = never_ignore,
+                                                std::string *err_msg = nullptr)
     {
         std::vector<SymFind::SymbolEntry> collected;
         SymFind::TryStoreSymbolCallback store_cb = [&collected](SymFind::SymbolEntry &&entry) {
@@ -119,14 +110,15 @@ protected:
         return collected;
     }
 
-    fs::path tmp_dir_;
+    SymFind::Test::Directory fixture_;
     bool last_parse_succeeded_ = false;
 };
 
 TEST_F(ElfParserTest, FindsDefinedGlobalFunctionSymbol)
 {
-    auto obj = tmp_dir_ / "defined.o";
-    ASSERT_TRUE(compile_source("cc", "int my_test_function(int x) { return x + 1; }\n", tmp_dir_ / "defined.c", obj));
+    auto obj = fixture_.path / "defined.o";
+    ASSERT_TRUE(
+        compile_source("cc", "int my_test_function(int x) { return x + 1; }\n", fixture_.path / "defined.c", obj));
 
     auto symbols = parse_all(obj.string());
     ASSERT_TRUE(last_parse_succeeded_);
@@ -140,12 +132,12 @@ TEST_F(ElfParserTest, FindsDefinedGlobalFunctionSymbol)
 
 TEST_F(ElfParserTest, DetectsUndefinedExternalSymbol)
 {
-    auto obj = tmp_dir_ / "undefined.o";
+    auto obj = fixture_.path / "undefined.o";
     ASSERT_TRUE(compile_source("cc",
-                                "extern int external_undefined_symbol(void);\n"
-                                "int caller(void) { return external_undefined_symbol(); }\n",
-                                tmp_dir_ / "undefined.c",
-                                obj));
+                               "extern int external_undefined_symbol(void);\n"
+                               "int caller(void) { return external_undefined_symbol(); }\n",
+                               fixture_.path / "undefined.c",
+                               obj));
 
     auto symbols = parse_all(obj.string());
     ASSERT_TRUE(last_parse_succeeded_);
@@ -157,12 +149,12 @@ TEST_F(ElfParserTest, DetectsUndefinedExternalSymbol)
 
 TEST_F(ElfParserTest, LocalStaticFunctionHasLocalBinding)
 {
-    auto obj = tmp_dir_ / "local.o";
+    auto obj = fixture_.path / "local.o";
     ASSERT_TRUE(compile_source("cc",
-                                "static int local_helper(int x) { return x * 2; }\n"
-                                "int uses_local_helper(int x) { return local_helper(x); }\n",
-                                tmp_dir_ / "local.c",
-                                obj));
+                               "static int local_helper(int x) { return x * 2; }\n"
+                               "int uses_local_helper(int x) { return local_helper(x); }\n",
+                               fixture_.path / "local.c",
+                               obj));
 
     auto symbols = parse_all(obj.string());
     ASSERT_TRUE(last_parse_succeeded_);
@@ -175,7 +167,7 @@ TEST_F(ElfParserTest, LocalStaticFunctionHasLocalBinding)
 TEST_F(ElfParserTest, ReturnsFalseAndSetsErrMsgForMissingFile)
 {
     std::string err_msg;
-    auto symbols = parse_all((tmp_dir_ / "does_not_exist.o").string(), never_ignore, &err_msg);
+    auto symbols = parse_all((fixture_.path / "does_not_exist.o").string(), never_ignore, &err_msg);
     EXPECT_FALSE(last_parse_succeeded_);
     EXPECT_TRUE(symbols.empty());
     EXPECT_FALSE(err_msg.empty());
@@ -183,7 +175,7 @@ TEST_F(ElfParserTest, ReturnsFalseAndSetsErrMsgForMissingFile)
 
 TEST_F(ElfParserTest, ReturnsFalseForNonElfFile)
 {
-    auto garbage = tmp_dir_ / "not_elf.txt";
+    auto garbage = fixture_.path / "not_elf.txt";
     {
         std::ofstream f(garbage);
         f << "this is definitely not an ELF file\n";
@@ -198,12 +190,12 @@ TEST_F(ElfParserTest, ReturnsFalseForNonElfFile)
 
 TEST_F(ElfParserTest, IgnoreCallbackFiltersOutMatchingSymbols)
 {
-    auto obj = tmp_dir_ / "filter.o";
+    auto obj = fixture_.path / "filter.o";
     ASSERT_TRUE(compile_source("cc",
-                                "int keep_me_fn(void) { return 1; }\n"
-                                "int skip_me_fn(void) { return 2; }\n",
-                                tmp_dir_ / "filter.c",
-                                obj));
+                               "int keep_me_fn(void) { return 1; }\n"
+                               "int skip_me_fn(void) { return 2; }\n",
+                               fixture_.path / "filter.c",
+                               obj));
 
     SymFind::SymbolShouldBeIgnoredCallback ignore_skip = [](const SymFind::SymbolEntry &entry) {
         return entry.name.find("skip_me") != std::string::npos;
@@ -218,17 +210,17 @@ TEST_F(ElfParserTest, IgnoreCallbackFiltersOutMatchingSymbols)
 
 TEST_F(ElfParserTest, ParsesSymbolsFromEachMemberOfAStaticArchive)
 {
-    if (!tool_available("ar --version"))
+    if (!tool_available("ar"))
     {
         GTEST_SKIP() << "No 'ar' available; skipping archive test.";
     }
 
-    auto obj_a = tmp_dir_ / "member_a.o";
-    auto obj_b = tmp_dir_ / "member_b.o";
-    ASSERT_TRUE(compile_source("cc", "int archive_fn_one(void) { return 1; }\n", tmp_dir_ / "member_a.c", obj_a));
-    ASSERT_TRUE(compile_source("cc", "int archive_fn_two(void) { return 2; }\n", tmp_dir_ / "member_b.c", obj_b));
+    auto obj_a = fixture_.path / "member_a.o";
+    auto obj_b = fixture_.path / "member_b.o";
+    ASSERT_TRUE(compile_source("cc", "int archive_fn_one(void) { return 1; }\n", fixture_.path / "member_a.c", obj_a));
+    ASSERT_TRUE(compile_source("cc", "int archive_fn_two(void) { return 2; }\n", fixture_.path / "member_b.c", obj_b));
 
-    auto archive = tmp_dir_ / "libtest.a";
+    auto archive = fixture_.path / "libtest.a";
     ASSERT_TRUE(make_archive(archive, {obj_a, obj_b}));
 
     auto symbols = parse_all(archive.string());
@@ -240,13 +232,14 @@ TEST_F(ElfParserTest, ParsesSymbolsFromEachMemberOfAStaticArchive)
 
 TEST_F(ElfParserTest, DemanglesCxxSymbolNames)
 {
-    if (!tool_available("c++ --version"))
+    if (!tool_available("c++"))
     {
         GTEST_SKIP() << "No 'c++' compiler available; skipping demangling test.";
     }
 
-    auto obj = tmp_dir_ / "mangled.o";
-    ASSERT_TRUE(compile_source("c++", "int mangled_target_fn(int x) { return x + 1; }\n", tmp_dir_ / "mangled.cpp", obj));
+    auto obj = fixture_.path / "mangled.o";
+    ASSERT_TRUE(
+        compile_source("c++", "int mangled_target_fn(int x) { return x + 1; }\n", fixture_.path / "mangled.cpp", obj));
 
     auto symbols = parse_all(obj.string());
     ASSERT_TRUE(last_parse_succeeded_);
@@ -267,9 +260,9 @@ TEST_F(ElfParserTest, DemanglesCxxSymbolNames)
 
 TEST_F(ElfParserTest, ReportsFileOffsetsOnlyForFileBackedSymbols)
 {
-    auto obj = tmp_dir_ / "offset.o";
-    ASSERT_TRUE(compile_source("cc", "unsigned char in_file = 0xa7; int zero_initialized;\n",
-                               tmp_dir_ / "offset.c", obj));
+    auto obj = fixture_.path / "offset.o";
+    ASSERT_TRUE(
+        compile_source("cc", "unsigned char in_file = 0xa7; int zero_initialized;\n", fixture_.path / "offset.c", obj));
     const auto symbols = parse_all(obj.string());
     ASSERT_TRUE(last_parse_succeeded_);
     const auto initialized = find_symbol(symbols, "in_file");
@@ -286,8 +279,8 @@ TEST_F(ElfParserTest, ReportsFileOffsetsOnlyForFileBackedSymbols)
 
 TEST_F(ElfParserTest, HandlesTruncatedObjects)
 {
-    auto obj = tmp_dir_ / "truncated.o";
-    ASSERT_TRUE(compile_source("cc", "int external(void) { return 1; }\n", tmp_dir_ / "truncated.c", obj));
+    auto obj = fixture_.path / "truncated.o";
+    ASSERT_TRUE(compile_source("cc", "int external(void) { return 1; }\n", fixture_.path / "truncated.c", obj));
     fs::resize_file(obj, 24);
     std::string error;
     EXPECT_TRUE(parse_all(obj.string(), never_ignore, &error).empty());

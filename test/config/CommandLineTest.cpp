@@ -6,17 +6,13 @@
 #include <iterator>
 #include <vector>
 
-#include <fcntl.h>
-#include <spawn.h>
-#include <sys/wait.h>
-
 #include <nlohmann/json.hpp>
 
 #include <symfind/database/Database.h>
 
 #include "TestDirectory.h"
 
-extern char **environ;
+#include "TestProcess.h"
 
 namespace SymFind
 {
@@ -47,51 +43,11 @@ protected:
             owned.insert(owned.end(), {"--config", config.string()});
         }
         owned.insert(owned.end(), arguments);
-        std::vector<char *> argv;
-        for (auto &arg : owned)
-        {
-            argv.push_back(arg.data());
-        }
-        argv.push_back(nullptr);
-
         auto capture = directory.path / "output";
-        posix_spawn_file_actions_t actions;
-        if (posix_spawn_file_actions_init(&actions) != 0)
-        {
-            return {};
-        }
-        pid_t child{};
-        int spawn_error = posix_spawn_file_actions_addopen(&actions,
-                                                           STDOUT_FILENO,
-                                                           capture.c_str(),
-                                                           O_WRONLY | O_CREAT | O_TRUNC,
-                                                           0600);
-        if (spawn_error == 0)
-        {
-            spawn_error = posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
-        }
-        if (spawn_error == 0)
-        {
-            spawn_error = posix_spawn(&child, argv.front(), &actions, nullptr, argv.data(), environ);
-        }
-        posix_spawn_file_actions_destroy(&actions);
-        if (spawn_error != 0)
-        {
-            ADD_FAILURE() << "posix_spawn failed with code " << spawn_error;
-            return {};
-        }
-
-        int status{};
-        while (waitpid(child, &status, 0) < 0)
-        {
-            if (errno != EINTR)
-            {
-                return {};
-            }
-        }
+        const int status = SymFind::Test::run_process(std::move(owned), capture);
+        EXPECT_GE(status, 0) << "Launching or waiting for the symfind process failed";
         std::ifstream output(capture);
-        return {WIFEXITED(status) ? WEXITSTATUS(status) : -1,
-                {std::istreambuf_iterator<char>(output), std::istreambuf_iterator<char>()}};
+        return {status, {std::istreambuf_iterator<char>(output), std::istreambuf_iterator<char>()}};
     }
 
     SymFind::Test::Directory directory;
