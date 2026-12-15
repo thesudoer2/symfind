@@ -57,7 +57,7 @@ public:
 
         bool operator>=(const DirTime &other) const
         {
-            return !(other < *this);
+            return !(*this < other);
         }
     };
 
@@ -143,7 +143,6 @@ private: // NOLINT(readability-redundant-access-specifiers)
     DirPtr _dp{nullptr};
     DirStatPtr _stat{nullptr};
     mutable Errno_t _last_errno = -1;
-    bool _is_open = false;
 };
 
 static constexpr DirWrapper::DirTime not_a_dir{-1, 0};

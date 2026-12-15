@@ -9,10 +9,7 @@ namespace SymFind
 
 void CDictDeleter::operator()(ZSTD_CDict *dict) const noexcept
 {
-    if (dict == nullptr)
-    {
-        ZSTD_freeCDict(dict);
-    }
+    ZSTD_freeCDict(dict);
 }
 
 // -----------------------------------------------------------------------------
@@ -21,10 +18,7 @@ void CDictDeleter::operator()(ZSTD_CDict *dict) const noexcept
 
 void DDictDeleter::operator()(ZSTD_DDict *dict) const noexcept
 {
-    if (dict == nullptr)
-    {
-        ZSTD_freeDDict(dict);
-    }
+    ZSTD_freeDDict(dict);
 }
 
 CompressionOptions no_dict{nullptr};

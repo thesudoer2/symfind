@@ -50,6 +50,7 @@ namespace SymFind
 
 FSScanner::StringCache::StringID FSScanner::StringCache::store_string(const String& str) noexcept
 {
+    const std::lock_guard lock(_mutex);
     StringID id{};
     if (auto found_it = _str_to_id.find(str); found_it == _str_to_id.end())
     {
@@ -69,6 +70,7 @@ FSScanner::StringCache::StringID FSScanner::StringCache::store_string(const Stri
 
 FSScanner::StringCache::String FSScanner::StringCache::get_string(StringID id) const noexcept
 {
+    const std::lock_guard lock(_mutex);
     if (id >= _id_to_str.size())
     {
         return "";
@@ -80,27 +82,11 @@ FSScanner::StringCache::String FSScanner::StringCache::get_string(StringID id) c
 // FSScanner implementation
 // -----------------------------------------------------------------------------
 
-struct FoundEntry
+FSScanner::StringCache::StringList FSScanner::StringCache::snapshot() const
 {
-    enum EntryType : std::uint16_t
-    {
-        UNKNOWN = 0x001,
-        DIRECTORY = 0x002,
-        REG_FILE = 0x004,
-        FIFO = 0x008,
-        CHARACTER_DEV = 0x010,
-        BLOCK_DEV = 0x020,
-        LINK = 0x040,
-        SOCKET = 0x080,
-        WHT = 0x100,
-    };
-
-    std::string name;
-    EntryType entry_type = EntryType::UNKNOWN;
-
-    // For directories only:
-    std::shared_ptr<DirWrapper> dir{nullptr};
-};
+    const std::lock_guard lock(_mutex);
+    return _id_to_str;
+}
 
 FSScanner::StringCache FSScanner::_found_files_paths_cache{};
 
@@ -114,231 +100,147 @@ FSScanner::FSScanner(ConfigParserPtr conf,
 
 std::pair<bool, std::string> FSScanner::scan() noexcept
 {
-    const std::string &database_scan_path = _conf->get_database_scan_path();
-    std::shared_ptr<DirWrapper> root_dir(std::make_shared<DirWrapper>(database_scan_path));
-
-    if (!root_dir->is_open())
+    _found_files.clear();
+    DirWrapper root(_conf->get_database_scan_path());
+    if (!root)
     {
-        return {false, std::strerror(root_dir->get_errno())};
+        return {false, std::strerror(root.get_errno())};
     }
 
-    auto [scan_stat, err_msg] = scan_fs(*this, root_dir);
-    if (!scan_stat)
+    auto result = scan_fs(root);
+    if (!result.first)
     {
-        return {scan_stat, err_msg};
+        _found_files.clear();
     }
-
-    return {true, ""};
+    return result;
 }
 
-// NOLINTNEXTLINE(readability-function-cognitive-complexity,performance-unnecessary-value-param)
-std::pair<bool, std::string> FSScanner::scan_fs(FSScanner &this_p, std::shared_ptr<DirWrapper> dir) noexcept
+std::pair<bool, std::string> FSScanner::scan_fs(DirWrapper &dir) noexcept
 {
-    const std::string& current_dir_path = dir->get_dir_path();
-    const std::string path_plus_slash = current_dir_path.back() == '/' ? current_dir_path : current_dir_path + '/';
-
-    if (std::size_t conf_prunepaths_index{0};
-        FSHelper::string_list_contains_dir_path(this_p._conf->get_prune_paths(), conf_prunepaths_index, current_dir_path))
+    const std::string path = dir.get_dir_path();
+    if (path.empty())
     {
-        if (this_p._conf->get_debug_pruning())
+        return {false, "Could not resolve the open directory's path"};
+    }
+    const std::string prefix = path.back() == '/' ? path : path + '/';
+    const bool debug = _conf->get_debug_pruning();
+
+    std::size_t prune_index = 0;
+    if (FSHelper::string_list_contains_dir_path(_conf->get_prune_paths(), prune_index, path))
+    {
+        if (debug)
         {
-            fprintf(stderr, "Skipping `%s': in %s\n", path_plus_slash.c_str(), PRUNE_PATHS_CONFIG);
+            fprintf(stderr, "Skipping `%s': in %s\n", path.c_str(), PRUNE_PATHS_CONFIG);
         }
-        return {true, std::format("FSScanner scan path determined in {} list", PRUNE_PATHS_CONFIG)};
+        return {true, {}};
     }
-
-    if (this_p._conf->get_prune_bind_mounts() && this_p._bind_mount->is_bind_mount(current_dir_path))
+    if (_bind_mount && _conf->get_prune_bind_mounts() && _bind_mount->is_bind_mount(path))
     {
-        if (this_p._conf->get_debug_pruning())
+        if (debug)
         {
-            fprintf(stderr, "Skipping `%s': %s\n", path_plus_slash.c_str(), PRUNE_BIND_MOUNTS_CONFIG);
+            fprintf(stderr, "Skipping `%s': %s\n", path.c_str(), PRUNE_BIND_MOUNTS_CONFIG);
         }
-        return {false, std::format("FSScanner scan path determined in {} list", PRUNE_BIND_MOUNTS_CONFIG)};
+        return {true, {}};
     }
 
-    DIR *dp = dir->get_dp();
-    if (dp == nullptr)
+    const auto fd = dir.get_fd();
+    const auto parent_stat = dir.get_stat();
+    if (!fd || !parent_stat)
     {
-        // fdopendir() wants to fstat() the fd to verify that it's indeed
-        // a directory, which can seemingly fail on at least CIFS filesystems
-        // if the server feels like it. We treat this as if we had an error
-        // on opening it, ie., ignore the directory.
-        return {true, ""};
+        return {false, std::format("Could not inspect {}: {}", path, std::strerror(fd ? parent_stat.error() : fd.error()))};
     }
 
-    for (const struct dirent& de : *dir)
+    const auto &prune_names = _conf->get_prune_names();
+    for (const dirent &item : dir)
     {
-        if (strcmp(de.d_name, ".") == 0 || strcmp(de.d_name, "..") == 0)
+        const std::string name = item.d_name;
+        if (name.empty() || name == "." || name == "..")
         {
             continue;
         }
 
-        if (strlen(de.d_name) == 0)
+        bool regular = item.d_type == DT_REG;
+        bool directory = item.d_type == DT_DIR;
+        if (item.d_type == DT_UNKNOWN)
         {
-            /* Unfortunately, this does happen, and mere assert() does not give
-                // users enough information to complain to the right people. */
-            fprintf(stderr, "file system error: zero-length file name in directory \"%s\"", path_plus_slash.c_str());
-            continue;
-        }
-
-        FoundEntry entry;
-        entry.name = de.d_name;
-
-        switch (de.d_type)
-        {
-        case DT_DIR:
-            entry.entry_type = FoundEntry::DIRECTORY;
-            break;
-        case DT_REG:
-            entry.entry_type = FoundEntry::REG_FILE;
-            break;
-        case DT_FIFO:
-            entry.entry_type = FoundEntry::FIFO;
-            break;
-        case DT_CHR:
-            entry.entry_type = FoundEntry::CHARACTER_DEV;
-            break;
-        case DT_BLK:
-            entry.entry_type = FoundEntry::BLOCK_DEV;
-            break;
-        case DT_LNK:
-            entry.entry_type = FoundEntry::LINK;
-            break;
-        case DT_SOCK:
-            entry.entry_type = FoundEntry::SOCKET;
-            break;
-        case DT_WHT:
-            entry.entry_type = FoundEntry::WHT;
-            break;
-        default:
-            entry.entry_type = FoundEntry::UNKNOWN;
-            break;
-        }
-
-        if ((bool)(entry.entry_type & FoundEntry::REG_FILE))
-        {
-            if (FSHelper::filename_has_any_of_extensions(entry.name, tracking_extensions))
+            struct stat info{};
+            if (::fstatat(*fd, name.c_str(), &info, AT_SYMLINK_NOFOLLOW) == 0)
             {
-                // Add file name sample to dictionary if exists.
-                if (this_p._dict_builder_ptr && ++this_p.file_name_samples <= MAX_FILE_NAME_SAMPLES)
+                regular = S_ISREG(info.st_mode);
+                directory = S_ISDIR(info.st_mode);
+            }
+        }
+
+        if (regular && FSHelper::filename_has_any_of_extensions(name, tracking_extensions))
+        {
+            if (_dict_builder_ptr && file_name_samples < MAX_FILE_NAME_SAMPLES)
+            {
+                _dict_builder_ptr->add_sample(name);
+                ++file_name_samples;
+            }
+
+            const auto path_id = _found_files_paths_cache.store_string(prefix);
+            _found_files.emplace_back(name, path_id);
+        }
+        if (!directory)
+        {
+            continue;
+        }
+        if (std::ranges::find(prune_names, name) != prune_names.end())
+        {
+            if (debug)
+            {
+                fprintf(stderr, "Skipping `%s%s': in %s\n", prefix.c_str(), name.c_str(), PRUNE_NAMES_CONFIG);
+            }
+            continue;
+        }
+
+        DirWrapper child(name, *fd);
+        if (!child)
+        {
+            if (debug)
+            {
+                fprintf(stderr, "Failed opening \"%s%s\": %s\n", prefix.c_str(), name.c_str(),
+                        std::strerror(child.get_errno()));
+            }
+            continue;
+        }
+
+        const auto stat = child.get_stat();
+        const auto child_path = prefix + name;
+        if (!stat || (*stat)->st_dev != (*parent_stat)->st_dev)
+        {
+            if (FSHelper::filesystem_is_excluded(_conf->get_prune_fs(), child_path))
+            {
+                if (debug)
                 {
-                    this_p._dict_builder_ptr->add_sample(entry.name);
-                }
-
-                StringCache::StringID id = _found_files_paths_cache.store_string(path_plus_slash);
-                this_p._found_files.emplace_back(entry.name, id);
-            }
-            continue;
-        }
-        else if (!(bool)(entry.entry_type & FoundEntry::UNKNOWN) && !(bool)(entry.entry_type & FoundEntry::DIRECTORY))
-        {
-            continue;
-        }
-
-        if (const auto &conf_prunenames = this_p._conf->get_prune_names();
-        std::find(conf_prunenames.begin(), conf_prunenames.end(), entry.name) != conf_prunenames.end())
-        {
-            if (this_p._conf->get_debug_pruning())
-            {
-                fprintf(stderr, "Skipping `%s': in prunenames\n", entry.name.c_str());
-            }
-
-            continue;
-        }
-
-        expected<int, DirWrapper::Errno_t> fd_res = dir->get_fd();
-        if (!fd_res.has_value()) [[unlikely]]
-        {
-            return {false, ""};
-        }
-        int fd = fd_res.value();
-
-        entry.dir = std::make_shared<DirWrapper>();
-        entry.dir->open(entry.name, fd);
-        if (!entry.dir->is_open())
-        {
-            if (this_p._conf->get_debug_pruning())
-            {
-                fprintf(stderr,
-                        "Failed opening \"%s%s\": %s (entry type: %d)\n",
-                        path_plus_slash.c_str(),
-                        entry.name.c_str(),
-                        std::strerror(entry.dir->get_errno()),
-                        entry.entry_type);
-            }
-
-            continue;
-        }
-
-        const std::string file_full_name = path_plus_slash + entry.name;
-
-        expected<DirWrapper::DirStatPtr, DirWrapper::Errno_t> stat_res = entry.dir->get_stat();
-        if (!stat_res.has_value())
-        {
-            if (FSHelper::filesystem_is_excluded(this_p._conf->get_prune_fs(), file_full_name))
-            {
-                if (this_p._conf->get_debug_pruning())
-                {
-                    fprintf(stderr,
-                            "Skipping `%s' excluded due to filesystem type\n",
-                            file_full_name.c_str());
+                    fprintf(stderr, "Skipping `%s': excluded due to filesystem type\n", child_path.c_str());
                 }
                 continue;
             }
-
-            fprintf(stderr,
-                    "Could not get stat for \"%s\": %s\n",
-                    path_plus_slash.c_str(),
-                    std::strerror(stat_res.error()));
-            exit(EXIT_FAILURE);
-        }
-        DirWrapper::DirStatPtr stat = stat_res.value();
-
-        expected<DirWrapper::DirStatPtr, DirWrapper::Errno_t> parent_stat_res = dir->get_stat();
-        if (!parent_stat_res.has_value())
-        {
-            fprintf(stderr,
-                    "Could not parent stat for \"%s\": %s\n",
-                    path_plus_slash.c_str(),
-                    std::strerror(stat_res.error()));
-            exit(EXIT_FAILURE);
-        }
-        DirWrapper::DirStatPtr parent_stat = parent_stat_res.value();
-
-        // Run if mount point of parent and child directories are not the same.
-        if ((*stat).st_dev != (*parent_stat).st_dev)
-        {
-            if (FSHelper::filesystem_is_excluded(this_p._conf->get_prune_fs(), file_full_name))
-            {
-                if (this_p._conf->get_debug_pruning())
-                {
-                    fprintf(stderr,
-                            "Skipping `%s' excluded due to filesystem type\n",
-                            file_full_name.c_str());
-                }
-                continue;
-            }
-        }
-
-        if ((bool)(entry.entry_type & FoundEntry::DIRECTORY) && fd != -1)
-        {
-            // Add path name sample to dictionary if exists.
-            if (this_p._dict_builder_ptr && ++this_p.path_name_samples <= MAX_PATH_NAME_SAMPLES)
-            {
-                this_p._dict_builder_ptr->add_sample(entry.name);
-            }
-
-            auto [stat, message] = scan_fs(this_p, entry.dir);
             if (!stat)
             {
-                // TODO: The unscanned file descriptors will leak, but it doesn't really matter,
-                // as we're about to exit.
-                return {false, std::format("Failed to scan: {}", entry.name)};
+                return {false, std::format("Could not inspect {}: {}", child_path, std::strerror(stat.error()))};
             }
+        }
+
+        if (_dict_builder_ptr && path_name_samples < MAX_PATH_NAME_SAMPLES)
+        {
+            _dict_builder_ptr->add_sample(name);
+            ++path_name_samples;
+        }
+        // Each stack frame owns its DIR stream, including when a child scan fails.
+        if (auto result = scan_fs(child); !result.first)
+        {
+            return result;
         }
     }
 
-    return {true, ""};
+    if (dir.get_errno() != 0)
+    {
+        return {false, std::format("Could not read {}: {}", path, std::strerror(dir.get_errno()))};
+    }
+    return {true, {}};
 }
 
 const FSScanner::FileList &FSScanner::get_found_files() const noexcept

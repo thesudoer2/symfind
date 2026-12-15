@@ -66,13 +66,14 @@ bool FileWrapper::open(const std::string &file_path, const std::string &mode) no
 {
     _fp = FilePtr(std::fopen(file_path.c_str(), mode.c_str()));
     _is_open = _fp != nullptr;
-    _last_errno = errno;
+    _last_errno = _is_open ? 0 : errno;
     return _is_open;
 }
 
 void FileWrapper::close() noexcept
 {
     _fp.reset();
+    _is_open = false;
 }
 
 bool FileWrapper::is_open() const noexcept
@@ -108,7 +109,7 @@ std::string FileWrapper::get_file_path() const noexcept
         return {};
     }
 
-    file_path[len] = '\0';
+    file_path.resize(static_cast<std::size_t>(len));
     return file_path;
 }
 
@@ -116,14 +117,28 @@ expected<FileWrapper::Offset_t, FileWrapper::Errno_t> FileWrapper::seek(FileWrap
                                                                         Offset_t offset,
                                                                         int destination) noexcept
 {
-    // NOLINTNEXTLINE(cppcoreguidelines-narrowing-conversions,bugprone-narrowing-conversions)
-    std::int64_t ret = std::fseek(file._fp.get(), offset, destination);
-    return (ret == -1) ? unexpected<Errno_t>(errno) : expected<Offset_t, Errno_t>(static_cast<Offset_t>(ret));
+    if (!file)
+    {
+        return unexpected<Errno_t>(EBADF);
+    }
+    if (std::fseek(file._fp.get(), offset, destination) != 0)
+    {
+        return unexpected<Errno_t>(errno);
+    }
+    return tellp(file);
 }
 
 expected<FileWrapper::Offset_t, FileWrapper::Errno_t> FileWrapper::tellp(const FileWrapper &file) noexcept
 {
+    if (!file)
+    {
+        return unexpected<Errno_t>(EBADF);
+    }
     std::int64_t ret = std::ftell(file._fp.get());
+    if (ret > UINT32_MAX)
+    {
+        return unexpected<Errno_t>(EOVERFLOW);
+    }
     return (ret == -1) ? unexpected<Errno_t>(errno) : expected<Offset_t, Errno_t>(static_cast<Offset_t>(ret));
 }
 
@@ -147,7 +162,7 @@ bool FileWrapper::read(const FileWrapper &file, void *ptr, size_t len, Offset_t 
 
         if (read_bytes <= 0)
         {
-            file._last_errno = errno;
+            file._last_errno = read_bytes == 0 ? EIO : errno;
             return false;
         }
 

@@ -4,4 +4,5 @@ add_symfind_test_module(database
     DatabaseBuilderUtilsTest.cpp
     DatabaseBuilderTest.cpp
     DatabaseReaderTest.cpp
+    ZSTDCompressorTest.cpp
 )

@@ -42,63 +42,20 @@ DirWrapper::~DirWrapper() noexcept = default;
 
 DirWrapper::DirWrapper(const std::string &dir_path, int hint_fd) noexcept
 {
-    int fd = open_impl(dir_path, hint_fd);
-
-    _is_open = fd != -1;
-    _last_errno = _is_open ? 0 : errno;
-    _dp.reset(get_dp_from_fd(fd));
-
-    _is_open = _dp != nullptr; // NOLINT(cppcoreguidelines-prefer-member-initializer)
-    _last_errno = _is_open ? 0 : errno;
+    open_noatime(dir_path, hint_fd);
 }
 
 int DirWrapper::open_impl(const std::string &dir_path, int hint_fd) noexcept
 {
-    static bool noatime_failed = false;
-
-    if (noatime_failed)
+    constexpr int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+#ifdef O_NOATIME
+    const int fd = ::openat(hint_fd, dir_path.c_str(), flags | O_NOATIME);
+    if (fd >= 0 || (errno != EPERM && errno != EINVAL))
     {
-        return ::openat(hint_fd, dir_path.c_str(), O_RDONLY | O_DIRECTORY);
+        return fd;
     }
-
-#if defined(__linux__) && defined(O_NOATIME) && defined(HAVE_FDOPENDIR)
-    int fd = ::openat(hint_fd, dir_path.c_str(), O_RDONLY | O_DIRECTORY | O_NOATIME | O_CLOEXEC);
-    if (fd == -1)
-    {
-        noatime_failed = true;
-
-        // Fallback: O_NOATIME may fail for non-owners without CAP_FOWNER
-        fd = ::openat(hint_fd, dir_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    }
-
-    if (fd == -1)
-    {
-        if (errno == EMFILE || errno == ENFILE)
-        {
-            // The admin probably wants to know about this.
-            perror(dir_path.c_str());
-
-            rlimit rlim{};
-            if (getrlimit(RLIMIT_NOFILE, &rlim) == -1)
-            {
-                fprintf(stderr, "Hint: Try `ulimit -n 131072' or similar.\n");
-            }
-            else
-            {
-                fprintf(stderr,
-                        "Hint: Try `ulimit -n %" PRIu64 " or similar (current limit is %" PRIu64 ").\n",
-                        static_cast<uint64_t>(rlim.rlim_cur * 2),
-                        static_cast<uint64_t>(rlim.rlim_cur));
-            }
-            exit(EXIT_FAILURE);
-        }
-    }
-
-    return fd;
 #endif
-
-    // Fallback to normal opendir on non-Linux or if everything failed
-    return ::openat(hint_fd, dir_path.c_str(), O_RDONLY | O_DIRECTORY);
+    return ::openat(hint_fd, dir_path.c_str(), flags);
 }
 
 void DirWrapper::clear() noexcept
@@ -106,24 +63,19 @@ void DirWrapper::clear() noexcept
     _dp.reset();
     _stat.reset();
     _last_errno = -1;
-    _is_open = false;
 }
 
 bool DirWrapper::open(const std::string &dir_path, int hint_fd) noexcept
 {
-    clear();
-    return open_noatime(dir_path, hint_fd); // default to normal open
+    return open_noatime(dir_path, hint_fd);
 }
 
 bool DirWrapper::open_noatime(const std::string &dir_path, int hint_fd) noexcept
 {
-    int fd = open_impl(dir_path, hint_fd);
-
-    _is_open = fd != -1;
-    _last_errno = _is_open ? 0 : errno;
-    _dp.reset(get_dp_from_fd(fd));
-
-    return _is_open;
+    clear();
+    _dp.reset(get_dp_from_fd(open_impl(dir_path, hint_fd)));
+    _last_errno = _dp ? 0 : errno;
+    return is_open();
 }
 
 void DirWrapper::close() noexcept
@@ -133,17 +85,17 @@ void DirWrapper::close() noexcept
 
 bool DirWrapper::operator!() const noexcept
 {
-    return !_is_open;
+    return !is_open();
 }
 
 bool DirWrapper::operator!=(bool com_val) const noexcept
 {
-    return _is_open != com_val;
+    return is_open() != com_val;
 }
 
 DirWrapper::operator bool() const noexcept
 {
-    return _is_open;
+    return _dp != nullptr;
 }
 
 const DIR *DirWrapper::get_cdp() const noexcept
@@ -158,7 +110,7 @@ DIR *DirWrapper::get_dp() noexcept
 
 bool DirWrapper::is_open() const noexcept
 {
-    return _is_open;
+    return _dp != nullptr;
 }
 
 DirWrapper::Errno_t DirWrapper::get_errno() const noexcept
@@ -245,7 +197,7 @@ expected<DirWrapper::DirStat, DirWrapper::Errno_t> DirWrapper::get_parent_stat()
 
 bool time_is_current(const DirWrapper::DirTime &dt)
 {
-	static DirWrapper::DirTime cache{ 0, 0 };
+	static thread_local DirWrapper::DirTime cache{ 0, 0 };
 
 	/* This is more difficult than it should be because Linux uses a cheaper time
 	   source for filesystem timestamps than for gettimeofday() and they can get
@@ -309,7 +261,7 @@ DirWrapper::Dev_t DirWrapper::get_dev_from_stat(const DirStat& stat) noexcept
 
 struct dirent *DirWrapper::read() noexcept
 {
-    if (!_is_open)
+    if (!is_open())
     {
         return nullptr;
     }
@@ -326,7 +278,7 @@ struct dirent *DirWrapper::read() noexcept
 
 void DirWrapper::rewind() noexcept
 {
-    if (_is_open)
+    if (is_open())
     {
         ::rewinddir(_dp.get());
     }
@@ -334,7 +286,7 @@ void DirWrapper::rewind() noexcept
 
 expected<std::int32_t, DirWrapper::Errno_t> DirWrapper::get_fd() const noexcept
 {
-    if (!_is_open)
+    if (!is_open())
     {
         return unexpected<Errno_t>(EBADF);
     }

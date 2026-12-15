@@ -23,6 +23,7 @@ add_subdirectory(config)
 add_subdirectory(core)
 add_subdirectory(database)
 add_subdirectory(elf)
+add_subdirectory(filesystem)
 add_subdirectory(utils)
 
 get_property(test_objects GLOBAL PROPERTY SYMFIND_TEST_OBJECT_TARGETS)

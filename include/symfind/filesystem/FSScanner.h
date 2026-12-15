@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 
 #include <cstdint>
 
@@ -48,10 +49,12 @@ public:
 
         StringID store_string(const String& str) noexcept;
         String get_string(StringID id) const noexcept;
+        StringList snapshot() const;
 
     private:
         StringMap _str_to_id;
         StringList _id_to_str;
+        mutable std::mutex _mutex;
     };
 
     struct FileInfo
@@ -75,8 +78,7 @@ public: // NOLINT(readability-redundant-access-specifiers)
     static std::string get_file_info_full_path(const FileInfo&) noexcept;
 
 private:
-    static std::pair<bool, std::string> scan_fs(FSScanner &this_p,
-                                                  std::shared_ptr<DirWrapper> dir_wrapper) noexcept;
+    std::pair<bool, std::string> scan_fs(DirWrapper &dir) noexcept;
 
 private: // NOLINT(readability-redundant-access-specifiers)
     static StringCache _found_files_paths_cache;

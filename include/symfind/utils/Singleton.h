@@ -20,27 +20,19 @@ public:
     {
         std::lock_guard<std::mutex> lock(mutex());
 
-        static bool initialized = false;
-        if (!initialized)
+        if (!instance_ptr())
         {
-            instance_ptr() = new T(std::forward<Args>(args)...); // NOLINT(cppcoreguidelines-owning-memory)
-            initialized = true;
+            instance_ptr().reset(new T(std::forward<Args>(args)...));
         }
     }
 
     /// Get the constructed instance as reference
     static T &getInstance()
     {
-        if (!instance_ptr())
-        {
-            throw std::runtime_error("Singleton not initialized");
-        }
-
-        return *instance_ptr();
+        return *getInstancePtr();
     }
 
     /// Get the instance as InstancePtr
-    /// This is the new function you requested
     static InstancePtr getInstancePtr()
     {
         std::lock_guard<std::mutex> lock(mutex());
@@ -50,8 +42,7 @@ public:
             throw std::runtime_error("Singleton not initialized");
         }
 
-        // Create a shared_ptr that does NOT take ownership (the raw pointer is still managed by the Singleton)
-        return InstancePtr(instance_ptr(), [](T *) { /* do nothing - Singleton owns the lifetime */ });
+        return instance_ptr();
     }
 
 private:
@@ -61,9 +52,9 @@ private:
         return mut;
     }
 
-    static T *&instance_ptr()
+    static InstancePtr &instance_ptr()
     {
-        static T *ptr = nullptr;
+        static InstancePtr ptr;
         return ptr;
     }
 };

@@ -1,7 +1,7 @@
 #pragma once
 
-#include <atomic>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -45,14 +45,10 @@ private:
     using MountEntries = std::multimap<std::pair<DeviceMajor, DeviceMinor>, Mount>;
 
 public:
+    explicit BindMount(ConfigParserPtr conf, const std::string &mountinfo_path = MOUNTINFO_PATH) noexcept;
     bool is_bind_mount(const std::string& path) noexcept;
 
 private: // NOLINT(readability-redundant-access-specifiers)
-    explicit BindMount(ConfigParserPtr conf) noexcept;
-
-private: // NOLINT(readability-redundant-access-specifiers)
-    void init_bind_mount() noexcept;
-
     void rebuild_bind_mount_paths() noexcept;
 
     bool read_mount_entry(FileWrapper& file, Mount& mount_entry) noexcept;
@@ -62,14 +58,8 @@ private: // NOLINT(readability-redundant-access-specifiers)
     std::optional<BindMount::MountEntries> read_mount_entries() noexcept;
 
 private: // NOLINT(readability-redundant-access-specifiers)
-    /* mountinfo_path file descriptor, or -1 */
-    int _mountinfo_fd = -1;
-
-    /* mountinfo update state */
-    std::atomic_bool _mountinfo_updated = false;
-
-    /* Next bind_mount_paths entry */
-    std::size_t _bind_mount_paths_index = 0;
+    FileWrapper _mountinfo;
+    std::mutex _mutex;
 
     /* Known bind mount paths */
     std::vector<std::string> _bind_mount_paths;

@@ -18,24 +18,31 @@ namespace SymFind
 
 MappedFile::MappedFile() noexcept = default;
 
-MappedFile::~MappedFile() noexcept = default;
+MappedFile::~MappedFile() noexcept
+{
+    close();
+}
 
 bool MappedFile::open(const std::string &path, std::string *err_msg) noexcept
 {
-    _db_file.open(path, "r");
+    close();
 
-    if (!_db_file)
-    {
-        SET_ERR_MSG(err_msg, std::format("{}: {}", std::strerror(_db_file.get_errno()), path));
+    const auto fail = [&](FileWrapper::Errno_t error) {
+        _last_errno = error;
+        SET_ERR_MSG(err_msg, std::format("{}: {}", std::strerror(error), path));
+        close();
         return false;
+    };
+    if (!_db_file.open(path, "r"))
+    {
+        return fail(_db_file.get_errno());
     }
 
     // Read file size
     auto size_ex = FileWrapper::get_file_size(_db_file);
     if (!size_ex.has_value())
     {
-        SET_ERR_MSG(err_msg, std::strerror(size_ex.error()));
-        return false;
+        return fail(size_ex.error());
     }
     _size = size_ex.value();
 
@@ -43,8 +50,7 @@ bool MappedFile::open(const std::string &path, std::string *err_msg) noexcept
     auto fd_ex = _db_file.get_fd();
     if (!fd_ex.has_value())
     {
-        SET_ERR_MSG(err_msg, std::strerror(fd_ex.error()));
-        return false;
+        return fail(fd_ex.error());
     }
     int fd = fd_ex.value(); // NOLINT
 
@@ -52,11 +58,11 @@ bool MappedFile::open(const std::string &path, std::string *err_msg) noexcept
     void *ptr = ::mmap(nullptr, _size, PROT_READ, MAP_PRIVATE, fd, 0);
     if (ptr == MAP_FAILED)
     {
-        SET_ERR_MSG(err_msg, "mmap() failed: " + std::string(std::strerror(errno)));
-        return false;
+        return fail(errno);
     }
     _data = static_cast<const std::byte *>(ptr);
 
+    _last_errno = 0;
     return true;
 }
 
@@ -79,26 +85,27 @@ void MappedFile::close() noexcept
     }
 
     _size = 0;
+    _db_file.close();
 }
 
 bool MappedFile::operator!() const noexcept
 {
-    return !_db_file.is_open();
+    return _data == nullptr;
 }
 
 bool MappedFile::operator!=(bool com_val) const noexcept
 {
-    return _db_file.is_open() != com_val;
+    return (_data != nullptr) != com_val;
 }
 
 MappedFile::operator bool() const noexcept
 {
-    return _db_file.is_open();
+    return _data != nullptr;
 }
 
 FileWrapper::Errno_t MappedFile::get_errno() const noexcept
 {
-    return _db_file.get_errno();
+    return _last_errno;
 }
 
 } // namespace SymFind

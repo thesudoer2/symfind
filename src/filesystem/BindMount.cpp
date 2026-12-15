@@ -1,13 +1,12 @@
 #include <symfind/filesystem/BindMount.h>
 
+#include <algorithm>
 #include <cctype>
 
 #include <optional>
 #include <string>
-#include <thread>
 
 #include <limits.h>
-#include <fcntl.h>
 #include <poll.h>
 
 #include <symfind/config/Config.h>
@@ -17,55 +16,31 @@
 namespace SymFind
 {
 
-BindMount::BindMount(ConfigParserPtr conf) noexcept : _conf(std::move(conf))
+BindMount::BindMount(ConfigParserPtr conf, const std::string &mountinfo_path) noexcept
+    : _mountinfo(mountinfo_path, "r"), _conf(std::move(conf))
 {
-    init_bind_mount();
-}
-
-void BindMount::init_bind_mount() noexcept
-{
-    _mountinfo_fd = open(MOUNTINFO_PATH, O_RDONLY); // NOLINT(cppcoreguidelines-pro-type-vararg)
-    if (_mountinfo_fd == -1)
+    if (_mountinfo)
     {
-        return;
+        rebuild_bind_mount_paths();
     }
-
-    rebuild_bind_mount_paths();
-
-    std::thread poll_thread([&] {
-        while (true)
-        {
-            struct pollfd pfd{};
-
-            /* Unfortunately (mount --bind $path $path/subdir) would leave st_dev
-			   unchanged between $path and $path/subdir, so we must keep reparsing
-			   mountinfo_path each time it changes. */
-            pfd.fd = _mountinfo_fd;
-            pfd.events = POLLPRI;
-            if (poll(&pfd, 1, /*timeout=*/-1) == -1)
-            {
-                perror("poll()");
-                exit(1);
-            }
-            if ((pfd.revents & POLLPRI) != 0)
-            {
-                _mountinfo_updated = true;
-            }
-        }
-    });
-
-    poll_thread.detach();
 }
 
 bool BindMount::is_bind_mount(const std::string &path) noexcept
 {
-    if (_mountinfo_updated.exchange(false))
+    const std::lock_guard lock(_mutex);
+    if (const auto fd = _mountinfo.get_fd(); fd)
     {
-        rebuild_bind_mount_paths();
-        _bind_mount_paths_index = 0;
+        pollfd state{.fd = *fd, .events = POLLPRI, .revents = 0};
+        if (::poll(&state, 1, 0) > 0 && (state.revents & POLLPRI) != 0)
+        {
+            rebuild_bind_mount_paths();
+        }
     }
 
-    return FSHelper::string_list_contains_dir_path(_bind_mount_paths, _bind_mount_paths_index, path);
+    auto found = std::ranges::lower_bound(_bind_mount_paths, path, [](const auto &left, const auto &right) {
+        return FSHelper::dir_path_cmp(left, right) < 0;
+    });
+    return found != _bind_mount_paths.end() && *found == path;
 }
 
 // NOLINTBEGIN
@@ -103,7 +78,8 @@ void BindMount::rebuild_bind_mount_paths() noexcept
             }
             // We have two mounts from the same device. Is one a prefix of the other?
             // If there are two that are equal, prefer the one with lowest ID.
-            if (mount_entry.root.size() > other.root.size() && mount_entry.root.find(other.root) == 0)
+            if (mount_entry.root.size() > other.root.size() && mount_entry.root.starts_with(other.root) &&
+                (other.root.ends_with('/') || mount_entry.root[other.root.size()] == '/'))
             {
                 if (_conf->get_debug_pruning())
                 {
@@ -158,31 +134,32 @@ bool find_whether_under_pruned(int id,
         return false;
     }
 
+    id_to_pruned_cache->emplace(id, false);
     bool result = mount_it->second->pruned_due_to_fs_type || mount_it->second->pruned_due_to_path ||
                   (mount_it->second->parent_id != 0 &&
                    find_whether_under_pruned(mount_it->second->parent_id, id_to_mount, id_to_pruned_cache));
-    id_to_pruned_cache->emplace(id, result);
+    id_to_pruned_cache->at(id) = result;
     return result;
 }
 
 std::optional<BindMount::MountEntries> BindMount::read_mount_entries() noexcept
 {
-    FileWrapper file(MOUNTINFO_PATH, "r");
-    if (file)
+    if (!_mountinfo)
     {
         return {};
     }
 
+    std::rewind(_mountinfo.get_fp());
     MountEntries mount_entries;
 
     {
         Mount mount_entry;
-        while (read_mount_entry(file, mount_entry))
+        while (read_mount_entry(_mountinfo, mount_entry))
         {
             std::string fs_type_upper = mount_entry.fs_type;
             for (char &c : fs_type_upper)
             {
-                c = std::toupper(c);
+                c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
             }
             mount_entry.pruned_due_to_fs_type =
                 (std::find(_conf->get_prune_fs().begin(), _conf->get_prune_fs().end(), fs_type_upper) !=
@@ -318,10 +295,10 @@ bool BindMount::read_mount_entry(FileWrapper &file, Mount &mount_entry) noexcept
     {
         return false;
     }
-    size_t offset{};
+    int offset{};
 
     if (std::sscanf(line.c_str(),
-                    "%d %d %u:%u%zn",
+                    "%d %d %u:%u%n",
                     &mount_entry.id,
                     &mount_entry.parent_id,
                     &mount_entry.dev_major,

@@ -17,10 +17,7 @@ namespace SymFind
 
 void ZSTDCompressor::CCtxDeleter::operator()(ZSTD_CCtx *ctx) const noexcept
 {
-    if (ctx == nullptr)
-    {
-        ZSTD_freeCCtx(ctx);
-    }
+    ZSTD_freeCCtx(ctx);
 }
 
 // -----------------------------------------------------------------------------
@@ -29,10 +26,7 @@ void ZSTDCompressor::CCtxDeleter::operator()(ZSTD_CCtx *ctx) const noexcept
 
 void ZSTDCompressor::DCtxDeleter::operator()(ZSTD_DCtx *ctx) const noexcept
 {
-    if (ctx == nullptr)
-    {
-        ZSTD_freeDCtx(ctx);
-    }
+    ZSTD_freeDCtx(ctx);
 }
 
 // -----------------------------------------------------------------------------

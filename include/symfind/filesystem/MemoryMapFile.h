@@ -42,6 +42,7 @@ private: // NOLINT
 
     const std::byte *_data{nullptr};
     std::uint64_t _size{0};
+    FileWrapper::Errno_t _last_errno{0};
 };
 
 } // namespace SymFind

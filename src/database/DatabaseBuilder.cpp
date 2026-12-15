@@ -164,7 +164,7 @@ bool DatabaseBuilder::store_db(const FSScanner &fsscanner,
 
     // ---- Parallel build phase ----
 
-    const auto &path_list = FSScanner::_found_files_paths_cache._id_to_str;
+    const auto path_list = FSScanner::_found_files_paths_cache.snapshot();
 
     std::string file_table_err;
     std::string path_table_err;
