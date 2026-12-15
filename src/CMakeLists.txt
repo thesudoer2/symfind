@@ -1,17 +1,21 @@
 set(DEPENDENCIES
-    -static
     ${LIBELF_STATIC_LIBRARY}
     ${ZLIB_STATIC_LIBRARY}
-    ${LIBM_STATIC_LIBRARY}
     ${zstd_LIBRARIES}
     re2::re2
-    gperftools::gperftools
     unordered_dense::unordered_dense
     robin_hood::robin_hood
     rapidfuzz::rapidfuzz
     tl::expected
     nlohmann_json::nlohmann_json
 )
+
+if (SYMFIND_SANITIZER STREQUAL "none")
+    list(PREPEND DEPENDENCIES -static)
+    list(APPEND DEPENDENCIES gperftools::gperftools ${LIBM_STATIC_LIBRARY})
+else()
+    list(APPEND DEPENDENCIES m)
+endif()
 
 add_library(symfind_objects OBJECT)
 

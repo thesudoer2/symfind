@@ -1,0 +1,73 @@
+name: C++ checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: release
+            build_type: Release
+            coverage: "OFF"
+            sanitizer: none
+          - name: coverage
+            build_type: Debug
+            coverage: "ON"
+            sanitizer: none
+          - name: asan-ubsan
+            build_type: Debug
+            coverage: "OFF"
+            sanitizer: address
+          - name: tsan
+            build_type: Debug
+            coverage: "OFF"
+            sanitizer: thread
+    name: Linux / ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ libelf-dev zlib1g-dev ninja-build util-linux
+          python -m pip install 'conan>=2,<3' 'gcovr>=7,<9'
+          conan profile detect
+      - name: Configure
+        run: |
+          conan install . --output-folder build_conan --build=missing \
+            -s:h build_type=Release -s:h compiler.cppstd=20 \
+            -c 'tools.cmake.cmaketoolchain:user_presets='
+          cmake -S . -B build_ci -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/build_conan/conan_toolchain.cmake" \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DCMAKE_MAP_IMPORTED_CONFIG_DEBUG=Release \
+            -DENABLE_TESTS=ON -DENABLE_COVERAGE=${{ matrix.coverage }} \
+            -DSYMFIND_SANITIZER=${{ matrix.sanitizer }}
+      - name: Build
+        if: matrix.coverage == 'OFF'
+        run: cmake --build build_ci --parallel 2
+      - name: Run tests
+        if: matrix.coverage == 'OFF' && matrix.sanitizer != 'thread'
+        run: ctest --test-dir build_ci --output-on-failure --no-tests=error
+      - name: Run ThreadSanitizer tests
+        if: matrix.sanitizer == 'thread'
+        # Give GCC's TSan shadow memory a stable range for this process tree.
+        run: setarch "$(uname -m)" -R ctest --test-dir build_ci --output-on-failure --no-tests=error
+      - name: Test and measure coverage
+        if: matrix.coverage == 'ON'
+        run: cmake --build build_ci --target coverage --parallel 2
+      - uses: actions/upload-artifact@v4
+        if: matrix.coverage == 'ON'
+        with:
+          name: symfind-gcc-coverage
+          path: build_ci/coverage

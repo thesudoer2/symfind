@@ -1,6 +1,6 @@
-github ci
-    - test coverage
-    - sanitizer
+github ci [done]
+    - test coverage [done]
+    - sanitizer [done]
 readme
 logger [done]
 unit tests
