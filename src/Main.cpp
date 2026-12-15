@@ -2,7 +2,6 @@
 #include <format>
 #include <string>
 
-#include <cstdint>
 #include <cstdlib>
 
 #include <symfind/config/Config.h>
@@ -18,8 +17,6 @@
 #include <symfind/utils/Timer.h>
 
 #define PROGRAM_NAME "symfind"
-
-#define ERR_MSG_DEFAULT_SIZE 1024
 
 namespace
 {
@@ -89,28 +86,59 @@ int main(int argc, char **argv)
         config_parser->set_database_scan_path(options.scan_root_path);
     }
 
-    // Initialize bind-mount
-    SymFind::BindMount::init(config_parser);
-
-    SymFind::DictionaryBuilderPtr dict_builder(new SymFind::DictionaryBuilder);
-
-    // Create FSScanner
-    SymFind::FSScanner fsscanner(config_parser, SymFind::BindMount::getInstancePtr(), dict_builder);
-
-    bool scan_res = false;
-    std::tie(scan_res, err_msg) = fsscanner.scan();
-    if (!scan_res)
+    SymFind::StringComparatorPtr comparator;
+    if (options.running_method != SymFind::RunningMethod_BUILD_DB)
     {
-        std::cerr << "Filesystem scan failed: " << err_msg << '\n';
-        return 1;
+        if (options.search_type == SymFind::StringComparatorType_REGEX)
+        {
+            auto regex = std::make_unique<SymFind::Re2RegexStringComparator>(
+                options.symbol, SymFind::Re2RegexStringComparator::Input::Pattern);
+            if (!regex->is_valid())
+            {
+                std::cerr << "Invalid regular expression: " << options.symbol << '\n';
+                return EXIT_FAILURE;
+            }
+            comparator = std::move(regex);
+        }
+        else
+        {
+            comparator = SymFind::make_string_comparator(options.search_type, options.symbol);
+        }
     }
 
-    // Run...
+    if (options.running_method == SymFind::RunningMethod_READ_DB)
+    {
+        auto ignore_entry = [&](const SymFind::SymbolEntryView &entry) {
+            return !database_reader_entry_should_be_stored(entry, options.visibility, *comparator);
+        };
+        auto results = SymFind::DatabaseReader::find_symbol_references(
+            config_parser, options.symbol, ignore_entry, &err_msg, options.search_type);
+        if (!results)
+        {
+            std::cerr << err_msg << '\n';
+            return EXIT_FAILURE;
+        }
+        SymFind::DatabaseReader::print_symbol_lookup_results(*results);
+        print_elapsed_time(timer.duration());
+        return EXIT_SUCCESS;
+    }
+
+    SymFind::BindMount::InstancePtr bind_mount;
+    if (config_parser->get_prune_bind_mounts())
+    {
+        SymFind::BindMount::init(config_parser);
+        bind_mount = SymFind::BindMount::getInstancePtr();
+    }
+    auto dict_builder = std::make_shared<SymFind::DictionaryBuilder>();
+    SymFind::FSScanner fsscanner(config_parser, std::move(bind_mount), dict_builder);
+    if (auto [scanned, scan_error] = fsscanner.scan(); !scanned)
+    {
+        std::cerr << "Filesystem scan failed: " << scan_error << '\n';
+        return EXIT_FAILURE;
+    }
 
     if (options.running_method == SymFind::RunningMethod_BUILD_DB)
     {
-        std::string err_msg(ERR_MSG_DEFAULT_SIZE, '\0');
-
         SymFind::DatabaseBuilder db_builder(config_parser, fsscanner, dict_builder);
         bool build_res = db_builder.build(&err_msg);
         if (!build_res)
@@ -122,45 +150,12 @@ int main(int argc, char **argv)
         std::cout << "Database created successfully!\n";
         print_elapsed_time(timer.duration());
     }
-    else if (options.running_method == SymFind::RunningMethod_READ_DB)
+    else
     {
-        std::string err_msg(ERR_MSG_DEFAULT_SIZE, '\0');
-
-        // TODO: At the moment, regex and fuzzy search types do not work. Fix it in future!
-        auto string_comparator = SymFind::make_string_comparator(options.search_type, options.symbol);
-
-        auto ignore_entry = [&string_comparator](const SymFind::SymbolEntryView &sym_ent_v) -> bool {
-            // TODO: Take argument to show only "DEFINED" symbols or all symbols.
-            return !database_reader_entry_should_be_stored(sym_ent_v,
-                                            SymFind::SymbolDefinitionToPrint_ONLYDEFINED,
-                                            *string_comparator);
+        auto ignore_symbol = [&](const SymFind::SymbolEntry &entry) {
+            return !symfinder_symbol_should_be_stored(entry, options.visibility, *comparator);
         };
-
-        std::optional<SymFind::DatabaseReader::SymbolLookupResultList> lookup_res_opt =
-            SymFind::DatabaseReader::find_symbol_references(config_parser, options.symbol, ignore_entry, &err_msg);
-        if (!lookup_res_opt.has_value())
-        {
-            std::cerr << err_msg << '\n';
-            return 1;
-        }
-
-        SymFind::DatabaseReader::print_symbol_lookup_results(lookup_res_opt.value());
-
-        print_elapsed_time(timer.duration());
-    }
-    else if (options.running_method == SymFind::RunningMethod_FREE_RUN)
-    {
-        auto string_comparator = SymFind::make_string_comparator(options.search_type, options.symbol);
-
-        auto ignore_symbol = [&string_comparator](const SymFind::SymbolEntry &sym_ent) -> bool {
-            // TODO: Take argument to show only "DEFINED" symbols or all symbols.
-            return !symfinder_symbol_should_be_stored(sym_ent,
-                                                      SymFind::SymbolDefinitionToPrint_ONLYDEFINED,
-                                                      *string_comparator);
-        };
-
         SymFind::SymFinder symfinder(config_parser, fsscanner, ignore_symbol);
-
         print_elapsed_time(timer.duration());
     }
 

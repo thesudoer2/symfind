@@ -17,25 +17,15 @@ namespace SymFind
 namespace
 {
 
-std::string regex_escape(const std::string& text)
+RE2::Options regex_options(Re2RegexStringComparator::Input input)
 {
-    static const std::string special_chars = R"(.^$|()[]{}*+?\/)";
-    std::string escaped;
-    escaped.reserve(text.size() * 2);  // rough estimate
-
-    for (char c : text)
-    {
-        if (special_chars.find(c) != std::string::npos)
-        {
-            escaped += '\\';
-        }
-        escaped += c;
-    }
-
-    return escaped;
+    RE2::Options options;
+    options.set_literal(input == Re2RegexStringComparator::Input::Literal);
+    options.set_log_errors(false);
+    return options;
 }
 
-} // namespace (anonymouse)
+} // namespace
 
 // -----------------------------------------------------------------------------
 // Default String Comparator Implementation
@@ -55,29 +45,45 @@ bool DefaultStringComparator::operator()(const std::string_view &str_to_compare)
 // -----------------------------------------------------------------------------
 
 StdRegexStringComparator::StdRegexStringComparator(const std::string &fixed_str) noexcept
-    : _regexp(fixed_str, std::regex::optimize)
 {
+    try
+    {
+        _regexp.emplace(fixed_str, std::regex::optimize);
+    }
+    catch (const std::regex_error &)
+    {
+    }
 }
 
-bool StdRegexStringComparator::operator()(const std::string_view &/* str_to_compare */) const noexcept
+bool StdRegexStringComparator::operator()(const std::string_view &str_to_compare) const noexcept
 {
-    // TODO: Uncomment this when `std::string_view` supported in `std::regex_search`!
-    // return std::regex_search(str_to_compare, _regexp);
-    return true;
+    try
+    {
+        return _regexp && std::regex_search(str_to_compare.begin(), str_to_compare.end(), *_regexp);
+    }
+    catch (const std::regex_error &)
+    {
+        return false;
+    }
 }
 
 // -----------------------------------------------------------------------------
 // Re2 Regex String Comparator Implementation
 // -----------------------------------------------------------------------------
 
-Re2RegexStringComparator::Re2RegexStringComparator(const std::string &fixed_str) noexcept
-    : _regexp(regex_escape(fixed_str))
+Re2RegexStringComparator::Re2RegexStringComparator(const std::string &fixed_str, Input input) noexcept
+    : _regexp(fixed_str, regex_options(input))
 {
 }
 
 bool Re2RegexStringComparator::operator()(const std::string_view &str_to_compare) const noexcept
 {
     return RE2::PartialMatch(str_to_compare, _regexp);
+}
+
+bool Re2RegexStringComparator::is_valid() const noexcept
+{
+    return _regexp.ok();
 }
 
 // -----------------------------------------------------------------------------

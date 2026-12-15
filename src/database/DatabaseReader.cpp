@@ -2,6 +2,7 @@
 
 #include <format>
 #include <iostream>
+#include <numeric>
 #include <string_view>
 
 #include <cstring>
@@ -257,7 +258,8 @@ std::optional<DatabaseReader::SymbolLookupResultList> DatabaseReader::find_symbo
     ConfigParserPtr conf, // NOLINT
     const std::string &symbol_name,
     const IgnoreEntryCallback &ignore_entry,
-    std::string *err_msg) noexcept
+    std::string *err_msg,
+    StringComparatorType search_type) noexcept
 {
     DatabaseReader db_rdr(conf);
 
@@ -271,50 +273,44 @@ std::optional<DatabaseReader::SymbolLookupResultList> DatabaseReader::find_symbo
         return {};
     }
 
-    // ---- Step 1: trigram codes for the query ----
-    TrigramCodeList found_trigrams;
-    for_each_trigram(symbol_name, [&](TrigramCode code) { found_trigrams.push_back(code); });
-    std::ranges::sort(found_trigrams);
-    found_trigrams.erase(std::ranges::unique(found_trigrams).begin(), found_trigrams.end());
-    if (found_trigrams.empty())
+    if (symbol_name.empty())
     {
-        SET_ERR_MSG(err_msg, std::format("DatabaseReader: Couldn't find trigram for \"{}\"", symbol_name));
+        SET_ERR_MSG(err_msg, "DatabaseReader: Empty symbol query");
         return {};
     }
 
-    // ---- Step 2: intersect postings across all query trigrams ----
-    // A true exact match must contain EVERY trigram of the query, so we
-    // only keep candidates whose shared-trigram count equals the query's
-    // full trigram count. This does NOT by itself prove string equality
-    // (two different strings could in principle share the same trigram
-    // multiset), so step 3 below still does a direct name comparison
-    // before accepting a candidate.
-    std::unordered_map<std::uint32_t, std::uint32_t> match_counts;
-    for (TrigramCode code : found_trigrams)
-    {
-        for (std::uint32_t sym_id : db_rdr.lookup_trigram(code))
-        {
-            ++match_counts[sym_id];
-        }
-    }
-
-    // Found symbol ids according to trigram codes
     std::vector<std::uint32_t> candidate_ids;
-    for (const auto& [sym_id, shared] : match_counts)
+    if (search_type == StringComparatorType_DEFAULT)
     {
-        if (shared == found_trigrams.size())
+        // Only exact matching requires every padded query trigram.
+        TrigramCodeList trigrams;
+        for_each_trigram(symbol_name, [&](TrigramCode code) { trigrams.push_back(code); });
+        std::ranges::sort(trigrams);
+        trigrams.erase(std::ranges::unique(trigrams).begin(), trigrams.end());
+
+        std::unordered_map<std::uint32_t, std::size_t> match_counts;
+        for (TrigramCode code : trigrams)
         {
-            candidate_ids.push_back(sym_id);
+            for (std::uint32_t sym_id : db_rdr.lookup_trigram(code))
+            {
+                ++match_counts[sym_id];
+            }
         }
+        for (const auto &[sym_id, shared] : match_counts)
+        {
+            if (shared == trigrams.size())
+            {
+                candidate_ids.push_back(sym_id);
+            }
+        }
+        std::ranges::sort(candidate_ids);
     }
-
-    if (candidate_ids.empty())
+    else
     {
-        SET_ERR_MSG(err_msg, "DatabaseReader: Symbol not found");
-        return {};
+        // A regex or fuzzy match may share none of the query's trigrams.
+        candidate_ids.resize(db_rdr._symbols_count);
+        std::iota(candidate_ids.begin(), candidate_ids.end(), 0U);
     }
-
-    // ---- Step 3: resolve each verified candidate's name + file references ----
 
     SymbolLookupResultList results;
     for (std::uint32_t sym_id : candidate_ids)
@@ -328,11 +324,10 @@ std::optional<DatabaseReader::SymbolLookupResultList> DatabaseReader::find_symbo
 
         std::string_view name(db_rdr._symbol_names_buf.data() + entry.name_offset, entry.name_length); // NOLINT
 
-        // reject trigram-set collisions
-        // if (name != symbol_name)
-        // {
-        //     continue;
-        // }
+        if (search_type == StringComparatorType_DEFAULT && name != symbol_name)
+        {
+            continue;
+        }
 
         SymbolLookupResult result;
         result.symbol_name = std::string(name);
@@ -382,12 +377,15 @@ std::optional<DatabaseReader::SymbolLookupResultList> DatabaseReader::find_symbo
             result.references.push_back(FileReference{.full_path = std::move(full_path), .metadata = ref.metadata});
         }
 
-        results.push_back(std::move(result));
+        if (search_type == StringComparatorType_DEFAULT || !result.references.empty())
+        {
+            results.push_back(std::move(result));
+        }
     }
 
     if (results.empty())
     {
-        SET_ERR_MSG(err_msg, "DatabaseReader: Symbol not found (no exact-name match after verification)");
+        SET_ERR_MSG(err_msg, "DatabaseReader: Symbol not found");
         return {};
     }
 

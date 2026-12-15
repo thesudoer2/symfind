@@ -1,0 +1,160 @@
+#include <gtest/gtest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <vector>
+
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+
+#include <nlohmann/json.hpp>
+
+#include "TestDirectory.h"
+
+extern char **environ;
+
+namespace SymFind
+{
+
+class CommandLineTest : public testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        std::filesystem::create_directory(scan_root);
+        std::filesystem::copy_file(SYMFIND_ELF_FIXTURE, scan_root / "fixture.o");
+        std::ofstream(config) << nlohmann::json{
+            {"database_path", database}, {"database_scan_path", scan_root}, {"prune_bind_mounts", "false"}};
+    }
+
+    struct Result
+    {
+        int status = -1;
+        std::string output;
+    };
+
+    Result run(std::initializer_list<std::string> arguments, bool use_config = true)
+    {
+        std::vector<std::string> owned{SYMFIND_EXECUTABLE};
+        if (use_config)
+        {
+            owned.insert(owned.end(), {"--config", config.string()});
+        }
+        owned.insert(owned.end(), arguments);
+        std::vector<char *> argv;
+        for (auto &arg : owned)
+        {
+            argv.push_back(arg.data());
+        }
+        argv.push_back(nullptr);
+
+        auto capture = directory.path / "output";
+        posix_spawn_file_actions_t actions;
+        if (posix_spawn_file_actions_init(&actions) != 0)
+        {
+            return {};
+        }
+        pid_t child{};
+        int spawn_error = posix_spawn_file_actions_addopen(
+            &actions, STDOUT_FILENO, capture.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (spawn_error == 0)
+        {
+            spawn_error = posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+        }
+        if (spawn_error == 0)
+        {
+            spawn_error = posix_spawn(&child, argv.front(), &actions, nullptr, argv.data(), environ);
+        }
+        posix_spawn_file_actions_destroy(&actions);
+        if (spawn_error != 0)
+        {
+            ADD_FAILURE() << "posix_spawn failed with code " << spawn_error;
+            return {};
+        }
+
+        int status{};
+        while (waitpid(child, &status, 0) < 0)
+        {
+            if (errno != EINTR)
+            {
+                return {};
+            }
+        }
+        std::ifstream output(capture);
+        return {WIFEXITED(status) ? WEXITSTATUS(status) : -1,
+                {std::istreambuf_iterator<char>(output), std::istreambuf_iterator<char>()}};
+    }
+
+    SymFind::Test::Directory directory;
+    std::filesystem::path scan_root = directory.path / "scan";
+    std::filesystem::path database = directory.path / "symbols.db";
+    std::filesystem::path config = directory.path / "symfind.conf";
+};
+
+TEST_F(CommandLineTest, BuildsAndQueriesTheIndexWithTheScanTreeUnavailable)
+{
+    auto build = run({"-m", "build_db"});
+    ASSERT_EQ(build.status, 0) << build.output;
+    ASSERT_TRUE(std::filesystem::is_regular_file(database));
+    std::filesystem::rename(scan_root, directory.path / "moved");
+
+    auto exact = run({"symfind_exported"});
+    ASSERT_EQ(exact.status, 0) << exact.output;
+    EXPECT_NE(exact.output.find((scan_root / "fixture.o").string()), std::string::npos);
+    EXPECT_EQ(exact.output.find("symfind_imported"), std::string::npos);
+
+    auto regex = run({"-r", "^symfind_(exported|imported)$", "--symbol-visibility", "both"});
+    ASSERT_EQ(regex.status, 0) << regex.output;
+    EXPECT_NE(regex.output.find("symfind_exported"), std::string::npos);
+    EXPECT_NE(regex.output.find("symfind_imported"), std::string::npos);
+
+    auto fuzzy = run({"-f", "symfind_exproted"});
+    ASSERT_EQ(fuzzy.status, 0) << fuzzy.output;
+    EXPECT_NE(fuzzy.output.find("symfind_exported"), std::string::npos);
+
+    auto missing = run({"missing_symbol"});
+    EXPECT_EQ(missing.status, 1) << missing.output;
+    EXPECT_NE(missing.output.find("Symbol not found"), std::string::npos);
+}
+
+TEST_F(CommandLineTest, FreeRunHonorsRuntimeAndDefinedFilters)
+{
+    auto runtime = run({"-m", "free_run", "-s", scan_root.string(), "--symbol-visibility", "runtime",
+                        "-r", "^symfind_"});
+    ASSERT_EQ(runtime.status, 0) << runtime.output;
+    EXPECT_NE(runtime.output.find("symfind_imported"), std::string::npos);
+    EXPECT_EQ(runtime.output.find("symfind_exported"), std::string::npos);
+
+    auto defined = run({"-m", "free_run", "symfind_imported"});
+    ASSERT_EQ(defined.status, 0) << defined.output;
+    EXPECT_EQ(defined.output.find("symfind_imported"), std::string::npos);
+}
+
+TEST_F(CommandLineTest, ReportsInvalidRegexMissingConfigurationAndMissingDatabase)
+{
+    auto invalid_regex = run({"-r", "["});
+    EXPECT_EQ(invalid_regex.status, 1);
+    EXPECT_NE(invalid_regex.output.find("Invalid regular expression"), std::string::npos);
+    auto missing_db = run({"symfind_exported"});
+    EXPECT_EQ(missing_db.status, 1);
+    EXPECT_NE(missing_db.output.find(database.string()), std::string::npos);
+    std::filesystem::remove(config);
+    auto missing_config = run({"symfind_exported"});
+    EXPECT_EQ(missing_config.status, 1);
+    EXPECT_NE(missing_config.output.find("Parsing configuration failed"), std::string::npos);
+}
+
+TEST_F(CommandLineTest, PrintsHelpAndVersionWithoutConfiguration)
+{
+    auto help = run({"--help"}, false);
+    EXPECT_EQ(help.status, 0);
+    EXPECT_NE(help.output.find("Usage:"), std::string::npos);
+    auto version = run({"--version"}, false);
+    EXPECT_EQ(version.status, 0);
+    EXPECT_NE(version.output.find("symfind version:"), std::string::npos);
+    EXPECT_EQ(run({}, false).status, 1);
+}
+
+} // namespace SymFind

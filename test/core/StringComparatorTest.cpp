@@ -136,7 +136,7 @@ INSTANTIATE_TEST_SUITE_P(
 // 3. Re2RegexStringComparator behavior
 // =============================================================================
 //
-// Re2RegexStringComparator escapes the fixed string via regex_escape() before
+// Re2RegexStringComparator uses RE2 literal mode by default before
 // handing it to RE2, so the "pattern" behaves as a literal substring search
 // (RE2::PartialMatch) rather than an actual regular expression. Tests reflect
 // that real behavior, including on inputs containing regex metacharacters.
@@ -176,7 +176,7 @@ INSTANTIATE_TEST_SUITE_P(
         // Case sensitivity
         RegexComparatorCase{"hello", "HELLO", NOT_EQUAL},
         // Fixed string contains regex metacharacters, which must be treated
-        // as literal characters (thanks to regex_escape) rather than as
+        // as literal characters (in the default literal mode) rather than as
         // regex syntax.
         RegexComparatorCase{"a.b", "a.b", EQUAL},
         RegexComparatorCase{"a.b", "aXb", NOT_EQUAL},          // '.' must NOT act as wildcard
@@ -247,22 +247,28 @@ INSTANTIATE_TEST_SUITE_P(
 );
 
 // =============================================================================
-// 5. StdRegexStringComparator behavior (documents current stub behavior)
+// 5. Regular expression patterns
 // =============================================================================
 //
-// NOTE: The implementation currently has string_view -> std::regex_search
-// support commented out (see the TODO in StringComparator.cpp), so
-// operator() unconditionally returns true regardless of input. This test
-// documents that current behavior; it should be revisited once the TODO is
-// resolved and std::regex_search is actually invoked.
-
-TEST(StdRegexStringComparatorTest, CurrentlyAlwaysReturnsTrueRegardlessOfInput)
+TEST(StdRegexStringComparatorTest, SearchesWithinTheBoundsOfTheView)
 {
-    StdRegexStringComparator comparator("hello");
+    StdRegexStringComparator comparator("h[ae]llo$");
+    EXPECT_TRUE(comparator(std::string_view("say hallo")));
+    EXPECT_FALSE(comparator(std::string_view("completely unrelated string")));
+    EXPECT_FALSE(comparator(std::string_view("")));
+    EXPECT_TRUE(comparator(std::string_view("hello trailing").substr(0, 5)));
+    EXPECT_FALSE(StdRegexStringComparator("[")("hello"));
+}
 
-    EXPECT_TRUE(comparator(std::string_view("hello")));
-    EXPECT_TRUE(comparator(std::string_view("completely unrelated string")));
-    EXPECT_TRUE(comparator(std::string_view("")));
+TEST(Re2RegexPatternTest, SupportsPatternsAsWellAsLiteralQueries)
+{
+    Re2RegexStringComparator comparator("^h[ae]llo$", Re2RegexStringComparator::Input::Pattern);
+    ASSERT_TRUE(comparator.is_valid());
+    EXPECT_TRUE(comparator("hallo"));
+    EXPECT_FALSE(comparator("say hello"));
+    Re2RegexStringComparator invalid("[", Re2RegexStringComparator::Input::Pattern);
+    EXPECT_FALSE(invalid.is_valid());
+    EXPECT_FALSE(invalid("hello"));
 }
 
 } // namespace SymFind

@@ -6,51 +6,25 @@
 namespace SymFind
 {
 
-bool symfinder_symbol_should_be_stored(const SymbolEntry &sym_ent,
-                                       SymbolDefinitionToPrint def_to_print,
-                                       const StringComparator &compare_sym_names) noexcept
+bool matches_definition(const SymbolMetaData &metadata, SymbolDefinitionToPrint visibility) noexcept
 {
-    if (compare_sym_names(sym_ent.name))
-    {
-        const auto &sym_metadata = sym_ent.metadata;
-        if (sym_metadata.is_defined && (def_to_print == SymbolDefinitionToPrint_ONLYDEFINED ||
-                                         def_to_print == SymbolDefinitionToPrint_SHOWFULL))
-        {
-            return true;
-        }
-
-        if (sym_metadata.is_defined && (def_to_print == SymbolDefinitionToPrint_ONLYDEFINED ||
-                                         def_to_print == SymbolDefinitionToPrint_SHOWFULL))
-        {
-            return true;
-        }
-    }
-
-    return false;
+    return visibility == SymbolDefinitionToPrint_SHOWFULL ||
+           (metadata.is_defined ? visibility == SymbolDefinitionToPrint_ONLYDEFINED
+                                : visibility == SymbolDefinitionToPrint_ONLYRUNTIME);
 }
 
-bool database_reader_entry_should_be_stored(const SymFind::SymbolEntryView &sym_ent_v,
-                                            SymbolDefinitionToPrint def_to_print,
+bool symfinder_symbol_should_be_stored(const SymbolEntry &entry,
+                                      SymbolDefinitionToPrint visibility,
+                                      const StringComparator &compare_sym_names) noexcept
+{
+    return matches_definition(entry.metadata, visibility) && compare_sym_names(entry.name);
+}
+
+bool database_reader_entry_should_be_stored(const SymbolEntryView &entry,
+                                            SymbolDefinitionToPrint visibility,
                                             const StringComparator &compare_sym_names) noexcept
 {
-    // TODO: Avoid copying symbol name.
-    if (compare_sym_names(sym_ent_v.name))
-    {
-        const auto &sym_metadata = sym_ent_v.metadata;
-        if (sym_metadata->is_defined && (def_to_print == SymbolDefinitionToPrint_ONLYDEFINED ||
-                                         def_to_print == SymbolDefinitionToPrint_SHOWFULL))
-        {
-            return true;
-        }
-
-        if (sym_metadata->is_defined && (def_to_print == SymbolDefinitionToPrint_ONLYDEFINED ||
-                                         def_to_print == SymbolDefinitionToPrint_SHOWFULL))
-        {
-            return true;
-        }
-    }
-
-    return false;
+    return entry.metadata && matches_definition(*entry.metadata, visibility) && compare_sym_names(entry.name);
 }
 
 } // namespace SymFind

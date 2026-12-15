@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <regex>
 #include <string_view>
 
@@ -53,15 +54,18 @@ public:
     bool operator()(const std::string_view &str_to_compare) const noexcept override;
 
 private:
-    std::regex _regexp;
+    std::optional<std::regex> _regexp;
 };
 
 class Re2RegexStringComparator final : public StringComparator
 {
 public:
-    explicit Re2RegexStringComparator(const std::string &fixed_str) noexcept;
+    enum class Input { Literal, Pattern };
+
+    explicit Re2RegexStringComparator(const std::string &fixed_str, Input input = Input::Literal) noexcept;
 
     bool operator()(const std::string_view &str_to_compare) const noexcept override;
+    [[nodiscard]] bool is_valid() const noexcept;
 
 private:
     RE2 _regexp;

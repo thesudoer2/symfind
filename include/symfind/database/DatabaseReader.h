@@ -6,6 +6,7 @@
 #include <symfind/database/Database.h>
 #include <symfind/filesystem/MemoryMapFile.h>
 #include <symfind/core/Symbol.h>
+#include <symfind/core/StringComparator.h>
 #include <symfind/core/TrigramUtils.h>
 #include <symfind/database/ZSTDCompressor.h>
 #include <symfind/database/ZSTDDictionary.h>
@@ -36,7 +37,8 @@ public: // NOLINT
     static std::optional<SymbolLookupResultList> find_symbol_references(ConfigParserPtr conf,
                                                                         const std::string &symbol_name,
                                                                         const IgnoreEntryCallback &ignore_entry,
-                                                                        std::string *err_msg = nullptr) noexcept;
+                                                                        std::string *err_msg = nullptr,
+                                                                        StringComparatorType search_type = StringComparatorType_DEFAULT) noexcept;
 
     static void print_symbol_lookup_results(const SymbolLookupResultList &results) noexcept;
 

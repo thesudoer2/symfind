@@ -15,6 +15,8 @@ enum SymbolDefinitionToPrint : std::uint8_t
     SymbolDefinitionToPrint_UNKNOWN = 0x08,
 };
 
+bool matches_definition(const SymbolMetaData &metadata, SymbolDefinitionToPrint visibility) noexcept;
+
 bool symfinder_symbol_should_be_stored(const SymbolEntry &sym_ent,
                                        SymbolDefinitionToPrint def_to_print,
                                        const StringComparator &compare_sym_names) noexcept;
