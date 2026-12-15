@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <vector>
@@ -211,6 +212,77 @@ TEST_F(CommandLineTest, RejectsInvalidDatabaseHeadersAndBlockRanges)
     const auto truncated = run({"symfind_exported"});
     EXPECT_EQ(truncated.status, 1);
     EXPECT_NE(truncated.output.find("Truncated header"), std::string::npos);
+}
+
+TEST_F(CommandLineTest, IncrementalBuildReusesUnchangedFilesAndReindexesChanges)
+{
+    std::filesystem::copy_file(SYMFIND_ELF_FIXTURE, scan_root / "removed.o");
+    std::filesystem::copy_file(SYMFIND_ELF_FIXTURE, scan_root / "kept.o");
+    auto build = run({"-m", "build_db", "--debug"});
+    ASSERT_EQ(build.status, 0) << build.output;
+    EXPECT_NE(build.output.find("Reused 0 of 3"), std::string::npos);
+
+    build = run({"-m", "build_db", "--debug"});
+    ASSERT_EQ(build.status, 0) << build.output;
+    EXPECT_NE(build.output.find("Reused 3 of 3"), std::string::npos);
+
+    std::filesystem::remove(scan_root / "removed.o");
+    std::filesystem::copy_file(SYMFIND_UPDATED_ELF_FIXTURE, scan_root / "added.o");
+    std::filesystem::copy_file(SYMFIND_UPDATED_ELF_FIXTURE, scan_root / "fixture.o",
+                               std::filesystem::copy_options::overwrite_existing);
+    build = run({"-m", "build_db", "--debug"});
+    ASSERT_EQ(build.status, 0) << build.output;
+    EXPECT_NE(build.output.find("Reused 1 of 3"), std::string::npos);
+
+    const auto old = run({"symfind_exported"});
+    ASSERT_EQ(old.status, 0) << old.output;
+    EXPECT_NE(old.output.find("kept.o"), std::string::npos);
+    EXPECT_EQ(old.output.find("removed.o"), std::string::npos);
+    EXPECT_EQ(old.output.find("fixture.o"), std::string::npos);
+    const auto updated = run({"symfind_updated"});
+    ASSERT_EQ(updated.status, 0) << updated.output;
+    EXPECT_NE(updated.output.find("fixture.o"), std::string::npos);
+    EXPECT_NE(updated.output.find("added.o"), std::string::npos);
+    EXPECT_EQ(updated.output.find("kept.o"), std::string::npos);
+}
+
+TEST_F(CommandLineTest, CanReadLegacyIndexAndRebuildItWithoutCachedFingerprints)
+{
+    ASSERT_EQ(run({"-m", "build_db"}).status, 0);
+    Database::DatabaseHeader header{};
+    {
+        std::fstream file(database, std::ios::in | std::ios::out | std::ios::binary);
+        ASSERT_TRUE(file.read(reinterpret_cast<char *>(&header), sizeof(header)));
+        header.version = DATABASE_HEADER_LEGACY_VERSION_NUMBER;
+        file.seekp(0);
+        ASSERT_TRUE(file.write(reinterpret_cast<const char *>(&header), sizeof(header)));
+    }
+    const auto &trigrams = header.trigram_index_hdr;
+    std::filesystem::resize_file(database, static_cast<std::uint64_t>(trigrams.trigram_postings_compressed_offset) +
+                                           trigrams.trigram_postings_compressed_length);
+    const auto legacy = run({"symfind_exported"});
+    ASSERT_EQ(legacy.status, 0) << legacy.output;
+    EXPECT_NE(legacy.output.find("fixture.o"), std::string::npos);
+    const auto rebuilt = run({"-m", "build_db", "--debug"});
+    ASSERT_EQ(rebuilt.status, 0) << rebuilt.output;
+    EXPECT_NE(rebuilt.output.find("Reused 0 of 1"), std::string::npos);
+    const auto unchanged = run({"-m", "build_db", "--debug"});
+    ASSERT_EQ(unchanged.status, 0) << unchanged.output;
+    EXPECT_NE(unchanged.output.find("Reused 1 of 1"), std::string::npos);
+}
+
+TEST_F(CommandLineTest, FailedPublicationLeavesDestinationAndRemovesTemporaryFile)
+{
+    std::filesystem::create_directory(database);
+    std::ofstream(database / "marker") << "still there";
+    const auto failed = run({"-m", "build_db"});
+    EXPECT_EQ(failed.status, 1) << failed.output;
+    EXPECT_NE(failed.output.find("Could not publish"), std::string::npos);
+    EXPECT_TRUE(std::filesystem::exists(database / "marker"));
+    for (const auto &entry : std::filesystem::directory_iterator(directory.path))
+    {
+        EXPECT_FALSE(entry.path().filename().string().starts_with("symbols.db.tmp."));
+    }
 }
 
 } // namespace SymFind

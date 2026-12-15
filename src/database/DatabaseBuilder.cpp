@@ -1,17 +1,22 @@
 #include <symfind/database/DatabaseBuilder.h>
 
+#include <cerrno>
 #include <cstddef>
 #include <future>
-#include <iostream>
+#include <limits>
+#include <unordered_map>
 #include <format>
 
 #include <cstdint>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <zstd.h>
 
 #include <symfind/config/Config.h>
 #include <symfind/database/Database.h>
 #include <symfind/database/DatabaseBuilderUtils.h>
+#include <symfind/database/DatabaseReader.h>
 #include <symfind/database/DatabaseWriter.h>
 #include <symfind/core/DictionaryBuilder.h>
 #include <symfind/elf/ElfParser.h>
@@ -22,66 +27,126 @@
 #include <symfind/utils/Threading.h>
 #include <symfind/database/ZSTDDictionary.h>
 
-#define MAX_SYMBOLS_COUNT_IN_ELF_FILE 60'000
-
 #define MAX_SYMBOL_NAME_SAMPLES 100'000
-
-#define FILE_FULL_PATH_ALLOCATION_LENGTH 2048
 
 namespace SymFind
 {
 
-void worker(const FileIDList &file_ids, const FSScanner::FileList &found_files, HashMap &symtable, bool verbose)
+namespace
 {
-    std::string file_path(FILE_FULL_PATH_ALLOCATION_LENGTH, '\0');
 
-    FileID file_id = 0;
-
-    TryStoreSymbolCallback try_store_symbol_callback = [&symtable, &file_id](SymbolEntry &&syment) -> void {
-        SymbolRef ref{.file_id = file_id, .metadata = syment.metadata};
-
-        auto [iter, inserted] = symtable.try_emplace(std::move(syment.name));
-        iter->second.push_back(ref);
-    };
-
-    for (size_t idx = 0; idx < file_ids.size(); ++idx)
+class PendingDatabase
+{
+public:
+    explicit PendingDatabase(const std::string &destination) : path(destination + ".tmp.XXXXXX")
     {
-        file_id = file_ids[idx];
+        fd = ::mkstemp(path.data());
+    }
 
-        const FSScanner::FileInfo &file_info = found_files[file_id];
-        file_path = FSScanner::get_file_info_full_path(file_info);
-
-        std::string err_msg;
-        if (!parse_symtables(file_path, try_store_symbol_callback, ACCEPT_ALL_SYMBOLS, &err_msg))
+    ~PendingDatabase()
+    {
+        if (fd >= 0)
         {
+            ::close(fd);
+            if (!path.empty())
+            {
+                ::unlink(path.c_str());
+            }
+        }
+    }
+
+    PendingDatabase(const PendingDatabase &) = delete;
+    PendingDatabase &operator=(const PendingDatabase &) = delete;
+
+    bool publish(const std::string &destination)
+    {
+        struct stat existing{};
+        if (::stat(destination.c_str(), &existing) == 0 && S_ISREG(existing.st_mode) &&
+            ::fchmod(fd, existing.st_mode & 0777) != 0)
+        {
+            return false;
+        }
+        int synced;
+        do
+        {
+            synced = ::fsync(fd);
+        } while (synced < 0 && errno == EINTR);
+
+        if (synced < 0 || ::rename(path.c_str(), destination.c_str()) != 0)
+        {
+            return false;
+        }
+        path.clear();
+        return true;
+    }
+
+    std::string path;
+    int fd;
+};
+
+FileFingerprint fingerprint(const std::string &path)
+{
+    struct stat status{};
+    if (::stat(path.c_str(), &status) != 0 || !S_ISREG(status.st_mode))
+    {
+        return {};
+    }
+    return {
+        .device = status.st_dev,
+        .inode = status.st_ino,
+        .size = static_cast<std::uint64_t>(status.st_size),
+        .modified_seconds = status.st_mtim.tv_sec,
+        .modified_nanoseconds = status.st_mtim.tv_nsec,
+        .changed_seconds = status.st_ctim.tv_sec,
+        .changed_nanoseconds = status.st_ctim.tv_nsec,
+        .reusable = 1,
+    };
+}
+
+void parse_files(const FileIDList &chunk, const FileIDList &pending, const std::vector<std::string> &paths,
+                 std::vector<FileFingerprint> &before, HashMap &symbols, bool verbose)
+{
+    SymbolEntries entries;
+    const TryStoreSymbolCallback store = [&](SymbolEntry &&entry) {
+        entries.push_back(std::move(entry));
+    };
+    for (FileID index : chunk)
+    {
+        const auto id = pending[index];
+        const auto &path = paths[id];
+        entries.clear();
+        std::string error;
+        if (!parse_symtables(path, store, ACCEPT_ALL_SYMBOLS, &error))
+        {
+            before[id] = {};
             if (verbose)
             {
-                log_message(LogLevel::Debug, std::format("Parsing {} failed: {}", file_path, err_msg));
+                log_message(LogLevel::Debug, std::format("Parsing {} failed: {}", path, error));
             }
             continue;
+        }
+        if (!before[id].reusable || fingerprint(path) != before[id])
+        {
+            before[id] = {};
+            if (verbose)
+            {
+                log_message(LogLevel::Debug, std::format("Skipping {}: file changed during parsing", path));
+            }
+            continue;
+        }
+        for (auto &entry : entries)
+        {
+            symbols[std::move(entry.name)].push_back(SymbolRef{.file_id = id, .metadata = entry.metadata});
         }
     }
 }
 
-void DatabaseBuilder::launch_threads(WorkerType worker,
-                                     const FSScanner &fsscanner,
-                                     HashMapList &symtables,
-                                     std::uint16_t thread_count,
-                                     bool verbose)
-{
-    const auto &files = fsscanner.get_found_files();
-    auto chunks = compute_file_id_chunks(files.size(), thread_count);
-    ThreadList workers;
-    workers.reserve(chunks.size());
-    for (std::size_t i = 0; i < chunks.size(); ++i)
-    {
-        workers.emplace_back(worker, std::move(chunks[i]), std::cref(files), std::ref(symtables[i]), verbose);
-    }
-}
+} // namespace
 
 bool DatabaseBuilder::store_db(const FSScanner &fsscanner,
                                ConfigParserPtr conf, // NOLINT
                                const HashMap &symtable,
+                               const std::vector<FileFingerprint> &fingerprints,
                                DictionaryBuilderPtr dict_builder, // NOLINT
                                const std::string &db_path,
                                std::string *err_msg) noexcept
@@ -115,11 +180,14 @@ bool DatabaseBuilder::store_db(const FSScanner &fsscanner,
     }
 
     std::string dictionary;
-    if (dict_builder)
+    if (dict_builder && dict_builder->train(dictionary))
     {
-        dict_builder->train(dictionary);
         with_dict.cdict = DictionaryBuilder::create_compression_dictionary(dictionary.data(), dictionary.size());
-
+        if (!with_dict.cdict)
+        {
+            SET_ERR_MSG(err_msg, "Could not create Zstandard compression dictionary");
+            return false;
+        }
         db_hdr.zstd_dictionary_offset = ftell;
         db_hdr.zstd_dictionary_length = dictionary.length();
 
@@ -204,28 +272,111 @@ bool DatabaseBuilder::store_db(const FSScanner &fsscanner,
     }
     db_hdr.trigram_index_hdr = *tg_hdr;
 
-    ftell = 0;
-    if (!DatabaseWriter::write_database_buffer(db, &db_hdr, sizeof(Database::DatabaseHeader), ftell))
+    if (!DatabaseWriter::write_database_buffer(db, fingerprints.data(), fingerprints.size() * sizeof(FileFingerprint),
+                                               ftell, err_msg))
     {
-        return false; // NOLINT
+        return false;
     }
 
-    return true;
+    ftell = 0;
+    return DatabaseWriter::write_database_buffer(db, &db_hdr, sizeof(db_hdr), ftell, err_msg);
 }
 
 DatabaseBuilder::DatabaseBuilder(ConfigParserPtr conf,
                                  const FSScanner &fsscanner,
                                  DictionaryBuilderPtr dict_builder_ptr,
                                  bool verbose) noexcept
-    : _conf(std::move(conf)), _fsscanner(fsscanner), _existing_db(_conf->get_database_path()),
+    : _conf(std::move(conf)), _fsscanner(fsscanner),
       _dict_builder_ptr(std::move(dict_builder_ptr)), _verbose(verbose)
 {
 }
 
-bool DatabaseBuilder::extract_existing_db(std::string *err_msg) noexcept // NOLINT
+std::vector<bool> DatabaseBuilder::reuse_existing(const std::vector<std::string> &paths,
+                                                const std::vector<FileFingerprint> &fingerprints,
+                                                HashMap &symbols) const
 {
-    (void)err_msg;
-    return true;
+    DatabaseReader prior(_conf);
+    if (!prior.open(_conf->get_database_path()) || !prior.read_header() ||
+        prior._db_hdr->version != DATABASE_HEADER_VERSION_NUMBER ||
+        !prior.read_zstd_dictionary() || !prior.read_file_table() ||
+        !prior.read_path_table())
+    {
+        return {};
+    }
+
+    const auto &trigrams = prior._db_hdr->trigram_index_hdr;
+    const auto start = static_cast<std::uint64_t>(trigrams.trigram_postings_compressed_offset) +
+        trigrams.trigram_postings_compressed_length;
+    if (start > prior._mf.size() || prior._mf.size() - start !=
+        static_cast<std::uint64_t>(prior._files_count) * sizeof(FileFingerprint))
+    {
+        return {};
+    }
+
+    std::unordered_map<std::string_view, FileID> by_path;
+    for (FileID id = 0; id < paths.size(); ++id)
+    {
+        by_path.try_emplace(paths[id], id);
+    }
+
+    constexpr FileID no_match = std::numeric_limits<FileID>::max();
+    FileIDList new_ids(prior._files_count, no_match);
+    std::vector<bool> reused(paths.size());
+    for (FileID old_id = 0; old_id < prior._files_count; ++old_id)
+    {
+        const auto path = prior.file_path_for(old_id);
+        if (!path)
+        {
+            return {};
+        }
+        const auto match = by_path.find(*path);
+        if (match == by_path.end())
+        {
+            continue;
+        }
+        FileFingerprint before{};
+        std::memcpy(&before, prior._mf.data() + start + static_cast<std::size_t>(old_id) * sizeof(before), sizeof(before));
+        const auto id = match->second;
+        if (before.reusable == 1 && before == fingerprints[id])
+        {
+            new_ids[old_id] = id;
+            reused[id] = true;
+        }
+    }
+    if (std::ranges::none_of(reused, [](bool same) { return same; }) || !prior.read_symbol_index())
+    {
+        return {};
+    }
+
+    HashMap cached;
+    for (std::uint32_t index = 0; index < prior._symbols_count; ++index)
+    {
+        const auto name = prior.symbol_name_for(index);
+        const auto refs = prior.symbol_refs_for(index);
+        if (!name || !refs)
+        {
+            return {};
+        }
+        SymbolRefs *current_refs = nullptr;
+        for (const SymbolRef &old : *refs)
+        {
+            if (old.file_id >= new_ids.size())
+            {
+                return {};
+            }
+            const auto id = new_ids[old.file_id];
+            if (id != no_match)
+            {
+                if (!current_refs)
+                {
+                    current_refs = &cached[std::string(*name)];
+                }
+                current_refs->push_back(SymbolRef{.file_id = id, .metadata = old.metadata});
+            }
+        }
+    }
+    symbols = std::move(cached);
+    return reused;
 }
 
 void DatabaseBuilder::merge_symtables(HashMapList &symtables, HashMap &merged_symtable) noexcept
@@ -259,31 +410,72 @@ void DatabaseBuilder::merge_symtables(HashMapList &symtables, HashMap &merged_sy
 
 bool DatabaseBuilder::build(std::string *err_msg) noexcept
 {
-    // Using existing database to rebuild database (if exists)
-    // bool has_existing_db = extract_existing_db(err_msg);
-    // (void)has_existing_db;
-    // TODO: Use existing database's data for rebuilding database.
-    // TODO: Do not parse ELF files that not changed from last database building.
+    const auto &destination = _conf->get_database_path();
+    if (destination.empty())
+    {
+        SET_ERR_MSG(err_msg, "Database path is empty");
+        return false;
+    }
+    PendingDatabase output(destination);
+    if (output.fd < 0)
+    {
+        SET_ERR_MSG(err_msg, std::format("{}: {}", destination, std::strerror(errno)));
+        return false;
+    }
 
-    // (Re)building database
-    const std::size_t found_files_count = _fsscanner.get_found_files().size();
+    std::vector<std::string> paths;
+    std::vector<FileFingerprint> fingerprints;
+    for (const auto &file : _fsscanner.get_found_files())
+    {
+        paths.push_back(FSScanner::get_file_info_full_path(file));
+        fingerprints.push_back(fingerprint(paths.back()));
+    }
 
-    // Get standard number of threads which this hardware handles
-    std::uint16_t THREADS_COUNT = get_proper_thread_count_to_process_list(found_files_count);
+    HashMap reused_symbols;
+    const auto reused = reuse_existing(paths, fingerprints, reused_symbols);
+    FileIDList pending;
+    for (FileID id = 0; id < paths.size(); ++id)
+    {
+        if (reused.empty() || !reused[id])
+        {
+            pending.push_back(id);
+        }
+    }
+    if (_verbose)
+    {
+        log_message(LogLevel::Debug, std::format("Reused {} of {} candidate files", paths.size() - pending.size(), paths.size()));
+    }
 
-    // Allocate symtable for each thread
-    HashMapList symtables;
-    symtables.resize(THREADS_COUNT);
+    const auto threads = pending.empty() ? 0 : get_proper_thread_count_to_process_list(pending.size());
+    HashMapList symtables(threads);
+    {
+        ThreadList workers;
+        if (threads != 0)
+        {
+            auto chunks = compute_file_id_chunks(pending.size(), threads);
+            workers.reserve(threads);
+            for (std::size_t index = 0; index < chunks.size(); ++index)
+            {
+                workers.emplace_back(parse_files, std::move(chunks[index]), std::cref(pending), std::cref(paths),
+                                     std::ref(fingerprints), std::ref(symtables[index]), _verbose);
+            }
+        }
+    }
 
-    // Initialize threads and feed them to process
-    launch_threads(worker, _fsscanner, symtables, THREADS_COUNT, _verbose);
-
-    // Merge symbol tables
-    HashMap merged_symtable;
-    merge_symtables(symtables, merged_symtable);
-
-    // Write and store database
-    return store_db(_fsscanner, _conf, merged_symtable, _dict_builder_ptr, _conf->get_database_path(), err_msg);
+    symtables.push_back(std::move(reused_symbols));
+    HashMap merged;
+    symbol_name_samples = 0;
+    merge_symtables(symtables, merged);
+    if (!store_db(_fsscanner, _conf, merged, fingerprints, _dict_builder_ptr, output.path, err_msg))
+    {
+        return false;
+    }
+    if (!output.publish(destination))
+    {
+        SET_ERR_MSG(err_msg, std::format("Could not publish {}: {}", destination, std::strerror(errno)));
+        return false;
+    }
+    return true;
 }
 
 } // namespace SymFind

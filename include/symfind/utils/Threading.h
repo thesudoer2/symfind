@@ -1,6 +1,11 @@
 #pragma once
 
+#include <algorithm>
+#include <cstdlib>
+#include <iostream>
 #include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include <sys/cdefs.h>

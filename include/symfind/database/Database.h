@@ -12,7 +12,7 @@
 #define DATABASE_HEADER_MAGIC 0x73796D66696E6400ULL // Magic String: "symfind\0"
 
 #define DATABASE_HEADER_VERSION_MAJOR 0
-#define DATABASE_HEADER_VERSION_MINOR 1
+#define DATABASE_HEADER_VERSION_MINOR 2
 #define DATABASE_HEADER_VERSION_PATCH 0
 
 #define DATABASE_HEADER_VERSION_STR                                                                                    \
@@ -20,6 +20,8 @@
 
 #define DATABASE_HEADER_VERSION_NUMBER                                                                                                 \
     ((DATABASE_HEADER_VERSION_MAJOR << 16) | (DATABASE_HEADER_VERSION_MINOR << 8) | DATABASE_HEADER_VERSION_PATCH)
+
+#define DATABASE_HEADER_LEGACY_VERSION_NUMBER (1U << 8)
 
 // Sentinel used in TrigramSlot::trigram_code to mark an empty slot.
 // A real trigram code only ever occupies the low 24 bits, so this value
@@ -178,6 +180,20 @@ SYMFIND_PACK(struct SymbolRef {
 });
 
 using SymbolRefs = std::vector<SymbolRef>;
+
+// Version 0.2 appends one fingerprint per FileTable entry after the postings.
+SYMFIND_PACK(struct FileFingerprint {
+    std::uint64_t device{0};
+    std::uint64_t inode{0};
+    std::uint64_t size{0};
+    std::int64_t modified_seconds{0};
+    std::int64_t modified_nanoseconds{0};
+    std::int64_t changed_seconds{0};
+    std::int64_t changed_nanoseconds{0};
+    std::uint8_t reusable{0};
+
+    bool operator==(const FileFingerprint &) const = default;
+});
 
 // One slot of the open-addressed hash table. Deliberately NOT packed:
 // natural 4-byte alignment keeps scalar loads cheap on every target,

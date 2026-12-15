@@ -18,6 +18,8 @@ using IgnoreEntryCallback = std::function<bool(const SymFind::SymbolEntryView &)
 
 class DatabaseReader final
 {
+    friend class DatabaseBuilder;
+
 public:
     struct FileReference
     {
