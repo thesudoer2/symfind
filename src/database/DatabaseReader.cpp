@@ -10,6 +10,7 @@
 #include <symfind/config/Config.h>
 #include <symfind/database/Database.h>
 #include <symfind/utils/Global.h>
+#include <symfind/utils/Logger.h>
 #include <symfind/core/Symbol.h>
 #include <symfind/core/TrigramUtils.h>
 #include <symfind/database/ZSTDCompressor.h>
@@ -62,7 +63,7 @@ bool DatabaseReader::read_conf_block(std::string */* err_msg */) noexcept
 
     if (_conf_block != _conf->get_conf_block())
     {
-        std::cout << "DatabaseReader: configuration file changed since last database update!";
+        log_message(LogLevel::Warning, "configuration changed since the last database update");
     }
 
     return true;

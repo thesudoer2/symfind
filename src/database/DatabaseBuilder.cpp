@@ -18,6 +18,7 @@
 #include <symfind/filesystem/FSScanner.h>
 #include <symfind/filesystem/FileWrapper.h>
 #include <symfind/utils/Global.h>
+#include <symfind/utils/Logger.h>
 #include <symfind/utils/Threading.h>
 #include <symfind/database/ZSTDDictionary.h>
 
@@ -55,59 +56,26 @@ void worker(const FileIDList &file_ids, const FSScanner::FileList &found_files, 
         {
             if (verbose)
             {
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-                fprintf(stderr, "Parsing \"%s\" file failed: %s", file_path.c_str(), err_msg.c_str());
+                log_message(LogLevel::Debug, std::format("Parsing {} failed: {}", file_path, err_msg));
             }
             continue;
         }
     }
 }
 
-// TODO: This function has lots of duplication with SymFinder::launch_threads function. Separate file-id distribution logic and use in both.
-void DatabaseBuilder::launch_threads(WorkerType worker, // NOLINT
+void DatabaseBuilder::launch_threads(WorkerType worker,
                                      const FSScanner &fsscanner,
                                      HashMapList &symtables,
                                      std::uint16_t thread_count,
-                                     bool show_debug_messages)
+                                     bool verbose)
 {
-    // Create thread list
-    ThreadList thread_list;
-    thread_list.reserve(thread_count);
-
-    const FSScanner::FileList &found_files = fsscanner.get_found_files();
-
-    const std::size_t file_count = found_files.size();
-
-    if (thread_count == 0)
+    const auto &files = fsscanner.get_found_files();
+    auto chunks = compute_file_id_chunks(files.size(), thread_count);
+    ThreadList workers;
+    workers.reserve(chunks.size());
+    for (std::size_t i = 0; i < chunks.size(); ++i)
     {
-        std::cerr << "Thread list is not reserved!\n";
-        exit(EXIT_FAILURE);
-    }
-
-    std::size_t base = file_count / thread_count;
-    std::size_t remainder = file_count % thread_count;
-
-    std::uint32_t begin_index{0};
-    std::uint32_t end_index{0};
-
-    for (std::size_t i{0}; i < thread_count; ++i)
-    {
-        std::size_t chunk_size = base + (i < remainder ? 1 : 0);
-
-        end_index = begin_index + chunk_size;
-
-        FileIDList file_ids;
-        file_ids.reserve(chunk_size);
-        for (std::uint32_t j = begin_index; j < end_index; ++j)
-        {
-            file_ids.push_back(j);
-        }
-
-        // TODO: Use a better parameter or config to determine verbosity!
-        thread_list.emplace_back(
-            Thread(worker, std::move(file_ids), std::ref(found_files), std::ref(symtables[i]), show_debug_messages));
-
-        begin_index = end_index;
+        workers.emplace_back(worker, std::move(chunks[i]), std::cref(files), std::ref(symtables[i]), verbose);
     }
 }
 
@@ -247,9 +215,10 @@ bool DatabaseBuilder::store_db(const FSScanner &fsscanner,
 
 DatabaseBuilder::DatabaseBuilder(ConfigParserPtr conf,
                                  const FSScanner &fsscanner,
-                                 DictionaryBuilderPtr dict_builder_ptr) noexcept
+                                 DictionaryBuilderPtr dict_builder_ptr,
+                                 bool verbose) noexcept
     : _conf(std::move(conf)), _fsscanner(fsscanner), _existing_db(_conf->get_database_path()),
-      _dict_builder_ptr(std::move(dict_builder_ptr))
+      _dict_builder_ptr(std::move(dict_builder_ptr)), _verbose(verbose)
 {
 }
 
@@ -307,7 +276,7 @@ bool DatabaseBuilder::build(std::string *err_msg) noexcept
     symtables.resize(THREADS_COUNT);
 
     // Initialize threads and feed them to process
-    launch_threads(worker, _fsscanner, symtables, THREADS_COUNT, _conf->get_debug_pruning());
+    launch_threads(worker, _fsscanner, symtables, THREADS_COUNT, _verbose);
 
     // Merge symbol tables
     HashMap merged_symtable;

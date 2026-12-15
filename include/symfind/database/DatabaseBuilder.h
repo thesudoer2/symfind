@@ -22,7 +22,8 @@ namespace SymFind
 class DatabaseBuilder final : NoCopy, NoMove
 {
 public:
-    DatabaseBuilder(ConfigParserPtr conf, const FSScanner &fsscanner, DictionaryBuilderPtr dict_builder_ptr) noexcept;
+    DatabaseBuilder(ConfigParserPtr conf, const FSScanner &fsscanner, DictionaryBuilderPtr dict_builder_ptr,
+                    bool verbose = false) noexcept;
 
     bool build(std::string* err_msg) noexcept;
 
@@ -53,6 +54,7 @@ private: // NOLINT(readability-redundant-access-specifiers)
     Database _existing_db;
 
     DictionaryBuilderPtr _dict_builder_ptr;
+    bool _verbose;
     std::uint64_t symbol_name_samples{};
 };
 

@@ -15,6 +15,7 @@
 #include <symfind/database/DatabaseReader.h>
 #include <symfind/filesystem/FSScanner.h>
 #include <symfind/utils/Timer.h>
+#include <symfind/utils/Logger.h>
 
 #define PROGRAM_NAME "symfind"
 
@@ -76,7 +77,7 @@ int main(int argc, char **argv)
 
     if (!parse_res)
     {
-        std::cerr << "Parsing configuration failed: " << err_msg << '\n';
+        SymFind::log_message(SymFind::LogLevel::Error, "Parsing configuration failed: " + err_msg);
         return 1;
     }
 
@@ -95,7 +96,7 @@ int main(int argc, char **argv)
                 options.symbol, SymFind::Re2RegexStringComparator::Input::Pattern);
             if (!regex->is_valid())
             {
-                std::cerr << "Invalid regular expression: " << options.symbol << '\n';
+                SymFind::log_message(SymFind::LogLevel::Error, "Invalid regular expression: " + options.symbol);
                 return EXIT_FAILURE;
             }
             comparator = std::move(regex);
@@ -115,7 +116,7 @@ int main(int argc, char **argv)
             config_parser, options.symbol, ignore_entry, &err_msg, options.search_type);
         if (!results)
         {
-            std::cerr << err_msg << '\n';
+            SymFind::log_message(SymFind::LogLevel::Error, err_msg);
             return EXIT_FAILURE;
         }
         SymFind::DatabaseReader::print_symbol_lookup_results(*results);
@@ -133,17 +134,21 @@ int main(int argc, char **argv)
     SymFind::FSScanner fsscanner(config_parser, std::move(bind_mount), dict_builder);
     if (auto [scanned, scan_error] = fsscanner.scan(); !scanned)
     {
-        std::cerr << "Filesystem scan failed: " << scan_error << '\n';
+        SymFind::log_message(SymFind::LogLevel::Error, "Filesystem scan failed: " + scan_error);
         return EXIT_FAILURE;
     }
 
+    if (options.debug_mode)
+    {
+        SymFind::log_message(SymFind::LogLevel::Debug, std::format("Found {} candidate files", fsscanner.get_found_files().size()));
+    }
     if (options.running_method == SymFind::RunningMethod_BUILD_DB)
     {
-        SymFind::DatabaseBuilder db_builder(config_parser, fsscanner, dict_builder);
+        SymFind::DatabaseBuilder db_builder(config_parser, fsscanner, dict_builder, options.debug_mode);
         bool build_res = db_builder.build(&err_msg);
         if (!build_res)
         {
-            std::cout << err_msg << '\n';
+            SymFind::log_message(SymFind::LogLevel::Error, err_msg);
             return 1;
         }
 
@@ -156,7 +161,7 @@ int main(int argc, char **argv)
             return !symfinder_symbol_should_be_stored(entry, options.visibility, *comparator);
         };
         auto demangling = options.demangle ? SymFind::Demangling::Enabled : SymFind::Demangling::Disabled;
-        SymFind::SymFinder symfinder(config_parser, fsscanner, ignore_symbol, demangling);
+        SymFind::SymFinder symfinder(config_parser, fsscanner, ignore_symbol, demangling, options.debug_mode);
         print_elapsed_time(timer.duration());
     }
 

@@ -15,7 +15,7 @@
 #include <symfind/filesystem/BindMount.h>
 #include <symfind/config/Config.h>
 #include <symfind/core/DictionaryBuilder.h>
-#include <symfind/utils/Expected.h>
+#include <symfind/utils/Logger.h>
 #include <symfind/filesystem/FSUtils.h>
 #include <symfind/filesystem/DirWrapper.h>
 
@@ -130,7 +130,7 @@ std::pair<bool, std::string> FSScanner::scan_fs(DirWrapper &dir) noexcept
     {
         if (debug)
         {
-            fprintf(stderr, "Skipping `%s': in %s\n", path.c_str(), PRUNE_PATHS_CONFIG);
+            log_message(LogLevel::Debug, std::format("Skipping {}: in {}", path, PRUNE_PATHS_CONFIG));
         }
         return {true, {}};
     }
@@ -138,7 +138,7 @@ std::pair<bool, std::string> FSScanner::scan_fs(DirWrapper &dir) noexcept
     {
         if (debug)
         {
-            fprintf(stderr, "Skipping `%s': %s\n", path.c_str(), PRUNE_BIND_MOUNTS_CONFIG);
+            log_message(LogLevel::Debug, std::format("Skipping {}: {}", path, PRUNE_BIND_MOUNTS_CONFIG));
         }
         return {true, {}};
     }
@@ -190,7 +190,7 @@ std::pair<bool, std::string> FSScanner::scan_fs(DirWrapper &dir) noexcept
         {
             if (debug)
             {
-                fprintf(stderr, "Skipping `%s%s': in %s\n", prefix.c_str(), name.c_str(), PRUNE_NAMES_CONFIG);
+                log_message(LogLevel::Debug, std::format("Skipping {}{}: in {}", prefix, name, PRUNE_NAMES_CONFIG));
             }
             continue;
         }
@@ -200,8 +200,7 @@ std::pair<bool, std::string> FSScanner::scan_fs(DirWrapper &dir) noexcept
         {
             if (debug)
             {
-                fprintf(stderr, "Failed opening \"%s%s\": %s\n", prefix.c_str(), name.c_str(),
-                        std::strerror(child.get_errno()));
+                log_message(LogLevel::Debug, std::format("Opening {}{} failed: {}", prefix, name, std::strerror(child.get_errno())));
             }
             continue;
         }
@@ -214,7 +213,7 @@ std::pair<bool, std::string> FSScanner::scan_fs(DirWrapper &dir) noexcept
             {
                 if (debug)
                 {
-                    fprintf(stderr, "Skipping `%s': excluded due to filesystem type\n", child_path.c_str());
+                    log_message(LogLevel::Debug, std::format("Skipping {}: excluded filesystem type", child_path));
                 }
                 continue;
             }

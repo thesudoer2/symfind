@@ -2,11 +2,13 @@
 
 #include <format>
 #include <memory>
+#include <syncstream>
 
 #include <symfind/elf/ElfParser.h>
 #include <symfind/filesystem/FSScanner.h>
 #include <symfind/core/Symbol.h>
 #include <symfind/utils/Threading.h>
+#include <symfind/utils/Logger.h>
 
 #define MAX_MATCHED_SYMBOLS_COUNTS 10
 
@@ -36,8 +38,7 @@ void worker(const FileIDList &file_ids,
         {
             if (verbose)
             {
-                // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg)
-                fprintf(stderr, "Parsing \"%s\" file failed: %s\n", file_path.c_str(), err_msg.c_str());
+                log_message(LogLevel::Debug, std::format("Parsing {} failed: {}", file_path, err_msg));
             }
             parsed_symbol_entries.clear();
             continue;
@@ -52,8 +53,7 @@ void worker(const FileIDList &file_ids,
             std::string sym_visibility = SymFind::symbol_visibility_to_str(sym.metadata.visibility);
             std::string sym_src_sec = SymFind::symbol_source_section_to_str(sym.metadata.source_section);
 
-            std::cout << file_path << ":\n";
-            std::cout << std::format(
+            std::osyncstream(std::cout) << file_path << ":\n" << std::format(
                 "\t{}sym_name:{} {} | {}DEF:{} {} | {}SRC SECTION:{} {} | {}TYPE:{} {} | {}BIND:{} {} | {}VISIBILITY:{} {}\n\n",
                 COLOR_YELLOW,
                 COLOR_RESET,
@@ -81,7 +81,7 @@ void worker(const FileIDList &file_ids,
 }
 
 SymFinder::SymFinder(ConfigParserPtr conf, const FSScanner &fsscanner, IgnoreSymbolCallback ignore_symbol,
-                     Demangling demangling) noexcept
+                     Demangling demangling, bool verbose) noexcept
     : _conf(std::move(conf)), _fsscanner(fsscanner)
 {
     const std::size_t found_files_count = _fsscanner.get_found_files().size();
@@ -95,7 +95,7 @@ SymFinder::SymFinder(ConfigParserPtr conf, const FSScanner &fsscanner, IgnoreSym
 
     // Initialize threads and feed them to process
     launch_threads_over_files(thread_list, _fsscanner.get_found_files(), worker, std::move(ignore_symbol),
-                              demangling, _conf->get_debug_pruning());
+                              demangling, verbose || _conf->get_debug_pruning());
 }
 
 } // namespace SymFind

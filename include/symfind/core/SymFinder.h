@@ -23,7 +23,7 @@ class SymFinder : NoCopy, NoMove
 {
 public:
     explicit SymFinder(ConfigParserPtr conf, const FSScanner &fsscanner, IgnoreSymbolCallback ignore_symbol,
-                       Demangling demangling = Demangling::Enabled) noexcept;
+                       Demangling demangling = Demangling::Enabled, bool verbose = false) noexcept;
 
 private:
     ConfigParserPtr _conf;
