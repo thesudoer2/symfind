@@ -155,7 +155,8 @@ int main(int argc, char **argv)
         auto ignore_symbol = [&](const SymFind::SymbolEntry &entry) {
             return !symfinder_symbol_should_be_stored(entry, options.visibility, *comparator);
         };
-        SymFind::SymFinder symfinder(config_parser, fsscanner, ignore_symbol);
+        auto demangling = options.demangle ? SymFind::Demangling::Enabled : SymFind::Demangling::Disabled;
+        SymFind::SymFinder symfinder(config_parser, fsscanner, ignore_symbol, demangling);
         print_elapsed_time(timer.duration());
     }
 

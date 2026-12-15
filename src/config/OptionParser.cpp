@@ -51,6 +51,9 @@ Options:
     -s, --scan-path <path>
         Set root directory to search symbols (default is '/').
 
+    --no-demangle
+        Search raw ELF names in free_run mode.
+
     --config <path>
         Read settings from this file (default is /etc/symfind/symfind.conf).
 
@@ -245,6 +248,12 @@ bool parse_arguments(int argc, char **argv, ProgramOptions &options) noexcept //
             continue;
         }
 
+        if (arg == "--no-demangle")
+        {
+            options.demangle = false;
+            continue;
+        }
+
         if (arg == "--config")
         {
             if (i + 1 >= argc || argv[i + 1][0] == '\0')
@@ -337,6 +346,12 @@ bool parse_arguments(int argc, char **argv, ProgramOptions &options) noexcept //
     if (options.visibility == SymbolDefinitionToPrint_NOT_SET)
     {
         options.visibility = SymbolDefinitionToPrint_ONLYDEFINED;
+    }
+
+    if (!options.demangle && options.running_method != RunningMethod_FREE_RUN)
+    {
+        std::cerr << "ERROR: --no-demangle requires free_run mode\n";
+        return false;
     }
 
     // Check logic

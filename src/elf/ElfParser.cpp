@@ -10,7 +10,7 @@
 #include <libelf.h>
 #include <unistd.h>
 
-#include <iostream>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -128,170 +128,198 @@ SymbolVisibility get_symbol_visibility(std::uint8_t sym_info) noexcept
     }
 }
 
-void parse_symtable(ElfPtr elf,
-                    Elf_Scn *scn,
-                    GElf_Shdr &shdr,
-                    const TryStoreSymbolCallback &try_store_symbol_callback,
-                    SymbolSourceSection sec,
-                    const SymbolShouldBeIgnoredCallback &ignore_symbol_callback) noexcept
+namespace
 {
-    static thread_local Demangler demangler;
 
-    Elf_Data *data = elf_getdata(scn, nullptr);
-
-    std::size_t count = shdr.sh_size / shdr.sh_entsize;
-
-    Elf_Scn *str_scn = elf_getscn(elf.get(), shdr.sh_link);
-    Elf_Data *str_data = elf_getdata(str_scn, nullptr);
-
-    for (std::size_t i = 0; i < count; ++i)
+std::uint32_t symbol_file_offset(Elf *elf, const GElf_Sym &symbol)
+{
+    if (symbol.st_shndx == SHN_UNDEF || symbol.st_shndx >= SHN_LORESERVE)
     {
-        GElf_Sym sym;
+        return 0;
+    }
+    auto *section = elf_getscn(elf, symbol.st_shndx);
+    GElf_Shdr header{};
+    if (section == nullptr || !gelf_getshdr(section, &header) || header.sh_type == SHT_NOBITS ||
+        symbol.st_value < header.sh_addr)
+    {
+        return 0;
+    }
+    auto relative_offset = symbol.st_value - header.sh_addr;
+    constexpr auto max_offset = std::numeric_limits<std::uint32_t>::max();
+    if (relative_offset >= header.sh_size || header.sh_offset > max_offset ||
+        relative_offset > max_offset - header.sh_offset)
+    {
+        return 0;
+    }
+    return static_cast<std::uint32_t>(header.sh_offset + relative_offset);
+}
 
-        // NOLINTNEXTLINE(cppcoreguidelines-narrowing-conversions,bugprone-narrowing-conversions)
-        gelf_getsym(data, i, &sym);
+bool parse_symtable(Elf *elf,
+                    Elf_Scn *section,
+                    const GElf_Shdr &header,
+                    const TryStoreSymbolCallback &store,
+                    const SymbolShouldBeIgnoredCallback &ignore,
+                    SymbolSourceSection source,
+                    Demangling demangling)
+{
+    auto *data = elf_getdata(section, nullptr);
+    if (!data || header.sh_entsize == 0 || header.sh_size % header.sh_entsize != 0)
+    {
+        return false;
+    }
 
-        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast,cppcoreguidelines-pro-bounds-pointer-arithmetic)
-        std::string sym_name = reinterpret_cast<char *>(str_data->d_buf) + sym.st_name;
-
-        if (sym_name.size() == 0)
+    auto count = header.sh_size / header.sh_entsize;
+    if (count > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+    {
+        return false;
+    }
+    for (int index = 0; index < static_cast<int>(count); ++index)
+    {
+        GElf_Sym symbol{};
+        if (!gelf_getsym(data, index, &symbol))
+        {
+            return false;
+        }
+        if (symbol.st_name == 0)
+        {
+            continue;
+        }
+        const char *name = elf_strptr(elf, header.sh_link, symbol.st_name);
+        if (!name)
+        {
+            return false;
+        }
+        if (*name == '\0')
         {
             continue;
         }
 
-        // TODO: Make demangle decision based on conditions like arguments.
-        sym_name = demangler.demangle(sym_name);
-
-        // NOLINTNEXTLINE(bugprone-unhandled-exception-at-new)
-        SymbolMetaData sym_metadata{
-            .is_defined = is_symbol_defined(sym),
-            .source_section = sec,
-            .type = get_symbol_type(sym.st_info),
-            .bind = get_symbol_bind(sym.st_info),
-            .visibility = get_symbol_visibility(sym.st_other),
-            .offset = 0, // TODO: Get symbol offset.
+        SymbolEntry entry{
+            .name = name,
+            .metadata = {
+                .is_defined = is_symbol_defined(symbol),
+                .source_section = source,
+                .type = get_symbol_type(symbol.st_info),
+                .bind = get_symbol_bind(symbol.st_info),
+                .visibility = get_symbol_visibility(symbol.st_other),
+                .offset = symbol_file_offset(elf, symbol),
+            },
         };
-
-        SymbolEntry sym_ent{.name = std::move(sym_name), .metadata = sym_metadata};
-        if (!ignore_symbol_callback(sym_ent))
+        if (demangling == Demangling::Enabled && entry.name.starts_with("_Z"))
         {
-            try_store_symbol_callback(std::move(sym_ent));
+            static thread_local Demangler demangler;
+            entry.name = demangler.demangle(entry.name);
+        }
+        if (!ignore(entry))
+        {
+            store(std::move(entry));
         }
     }
+    return true;
 }
 
-void parse_elf(ElfPtr elf,
-               const TryStoreSymbolCallback &try_store_symbol_callback,
-               const SymbolShouldBeIgnoredCallback &ignore_symbol_callback) noexcept
+bool parse_elf(Elf *elf,
+               const TryStoreSymbolCallback &store,
+               const SymbolShouldBeIgnoredCallback &ignore,
+               Demangling demangling)
 {
-    size_t shstrndx{0};
-
-    elf_getshdrstrndx(elf.get(), &shstrndx);
-
-    Elf_Scn *scn = nullptr;
-
-    while ((scn = elf_nextscn(elf.get(), scn)) != nullptr)
+    Elf_Scn *section = nullptr;
+    while ((section = elf_nextscn(elf, section)) != nullptr)
     {
-        GElf_Shdr shdr;
-        gelf_getshdr(scn, &shdr);
-
-        if (shdr.sh_type == SHT_SYMTAB)
+        GElf_Shdr header{};
+        if (!gelf_getshdr(section, &header))
         {
-            parse_symtable(elf, scn, shdr, try_store_symbol_callback, SymbolSourceSection::SYMTAB, ignore_symbol_callback);
+            return false;
         }
-        else if (shdr.sh_type == SHT_DYNSYM)
+        if (header.sh_type == SHT_SYMTAB || header.sh_type == SHT_DYNSYM)
         {
-            parse_symtable(elf, scn, shdr, try_store_symbol_callback, SymbolSourceSection::DYNSYM, ignore_symbol_callback);
+            auto source = header.sh_type == SHT_SYMTAB ? SymbolSourceSection::SYMTAB : SymbolSourceSection::DYNSYM;
+            if (!parse_symtable(elf, section, header, store, ignore, source, demangling))
+            {
+                return false;
+            }
         }
     }
+    return true;
 }
 
-void parse_archive(int fd,
-                   ElfPtr archive,
-                   const TryStoreSymbolCallback &try_store_symbol_callback,
-                   const SymbolShouldBeIgnoredCallback &ignore_symbol_callback) noexcept
+bool parse_archive(int fd,
+                   Elf *archive,
+                   const TryStoreSymbolCallback &store,
+                   const SymbolShouldBeIgnoredCallback &ignore,
+                   Demangling demangling)
 {
-    Elf_Arhdr *arh = nullptr;
-    for (ElfPtr member = make_elf(elf_begin(fd, ELF_C_READ, archive.get())); member != nullptr;
-         member = make_elf(elf_begin(fd, ELF_C_READ, archive.get())))
+    auto command = ELF_C_READ;
+    while (command != ELF_C_NULL)
     {
-        if (arh = elf_getarhdr(member.get()); arh == nullptr)
+        auto member = make_elf(elf_begin(fd, command, archive));
+        if (!member || !elf_getarhdr(member.get()))
         {
-            std::cerr << "elf_getarhdr() failed!\n";
-            exit(EXIT_FAILURE);
+            return false;
         }
-
-        if (elf_kind(member.get()) == ELF_K_ELF)
+        if (elf_kind(member.get()) == ELF_K_ELF && !parse_elf(member.get(), store, ignore, demangling))
         {
-            parse_elf(member, try_store_symbol_callback, ignore_symbol_callback);
+            return false;
         }
-
-        (void)elf_next(member.get());
+        command = elf_next(member.get());
     }
+    return true;
+}
+
+} // namespace
+
+bool parse_symtables(const std::string &file,
+                     const TryStoreSymbolCallback &store,
+                     const SymbolShouldBeIgnoredCallback &ignore,
+                     std::string *err_msg) noexcept
+{
+    return parse_symtables(file, store, ignore, err_msg, Demangling::Enabled);
 }
 
 bool parse_symtables(const std::string &file,
-                     const TryStoreSymbolCallback &try_store_symbol_callback,
-                     const SymbolShouldBeIgnoredCallback &ignore_symbol_callback,
-                     std::string *err_msg) noexcept
+                     const TryStoreSymbolCallback &store,
+                     const SymbolShouldBeIgnoredCallback &ignore,
+                     std::string *err_msg,
+                     Demangling demangling) noexcept
 {
-    if (elf_current_version == EV_NONE) [[unlikely]]
+    if (elf_current_version == EV_NONE)
     {
-        std::cerr << "libelf init failed\n";
-        exit(EXIT_FAILURE);
-    }
-
-    FileWrapper file_to_parse(file, "r");
-    if (!file_to_parse) [[unlikely]]
-    {
-        if (err_msg != nullptr)
-        {
-            *err_msg = std::strerror(file_to_parse.get_errno());
-        }
+        SET_ERR_MSG(err_msg, "libelf init failed");
         return false;
     }
 
-    expected<std::int32_t, FileWrapper::Errno_t> fd_res = file_to_parse.get_fd();
-    if (!fd_res.has_value()) [[unlikely]]
+    FileWrapper input(file, "r");
+    const auto fd = input.get_fd();
+    if (!input || !fd)
     {
-        if (err_msg != nullptr)
-        {
-            *err_msg = std::strerror(fd_res.error());
-        }
+        SET_ERR_MSG(err_msg, std::strerror(input ? fd.error() : input.get_errno()));
+        return false;
+    }
+    auto elf = make_elf(elf_begin(*fd, ELF_C_READ, nullptr));
+    if (!elf)
+    {
+        SET_ERR_MSG(err_msg, "elf_begin failed");
         return false;
     }
 
-    int fd = fd_res.value();
-
-    ElfPtr elf = make_elf(elf_begin(fd, ELF_C_READ, nullptr));
-    if (!elf) [[unlikely]]
+    bool parsed = false;
+    switch (elf_kind(elf.get()))
     {
-        if (err_msg != nullptr)
-        {
-            *err_msg = "elf_begin failed";
-        }
+    case ELF_K_ELF:
+        parsed = parse_elf(elf.get(), store, ignore, demangling);
+        break;
+    case ELF_K_AR:
+        parsed = parse_archive(*fd, elf.get(), store, ignore, demangling);
+        break;
+    default:
+        SET_ERR_MSG(err_msg, "Unknown file type");
         return false;
     }
-
-    Elf_Kind kind = elf_kind(elf.get());
-
-    if (kind == ELF_K_ELF)
+    if (!parsed)
     {
-        parse_elf(elf, try_store_symbol_callback, ignore_symbol_callback);
+        SET_ERR_MSG(err_msg, "Invalid ELF symbol table or archive");
     }
-    else if (kind == ELF_K_AR)
-    {
-        parse_archive(fd, elf, try_store_symbol_callback, ignore_symbol_callback);
-    }
-    else
-    {
-        if (err_msg != nullptr)
-        {
-            *err_msg = "Unknown file type\n";
-        }
-        return false;
-    }
-    return true;
+    return parsed;
 }
 
 } // namespace SymFind

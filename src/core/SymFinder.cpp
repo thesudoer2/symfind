@@ -16,6 +16,7 @@ namespace SymFind
 void worker(const FileIDList &file_ids,
             const FSScanner::FileList &found_files,
             const IgnoreSymbolCallback &ignore_symbol,
+            Demangling demangling,
             bool verbose)
 {
     SymbolEntries parsed_symbol_entries;
@@ -31,7 +32,7 @@ void worker(const FileIDList &file_ids,
         std::string file_path = FSScanner::get_file_info_full_path(file_info);
 
         std::string err_msg;
-        if (!parse_symtables(file_path, try_store_symbol_callback, ignore_symbol, &err_msg))
+        if (!parse_symtables(file_path, try_store_symbol_callback, ignore_symbol, &err_msg, demangling))
         {
             if (verbose)
             {
@@ -79,7 +80,8 @@ void worker(const FileIDList &file_ids,
     }
 }
 
-SymFinder::SymFinder(ConfigParserPtr conf, const FSScanner &fsscanner, IgnoreSymbolCallback ignore_symbol) noexcept
+SymFinder::SymFinder(ConfigParserPtr conf, const FSScanner &fsscanner, IgnoreSymbolCallback ignore_symbol,
+                     Demangling demangling) noexcept
     : _conf(std::move(conf)), _fsscanner(fsscanner)
 {
     const std::size_t found_files_count = _fsscanner.get_found_files().size();
@@ -92,7 +94,8 @@ SymFinder::SymFinder(ConfigParserPtr conf, const FSScanner &fsscanner, IgnoreSym
     thread_list.reserve(THREADS_COUNT);
 
     // Initialize threads and feed them to process
-    launch_threads(thread_list, worker, std::move(ignore_symbol));
+    launch_threads_over_files(thread_list, _fsscanner.get_found_files(), worker, std::move(ignore_symbol),
+                              demangling, _conf->get_debug_pruning());
 }
 
 } // namespace SymFind

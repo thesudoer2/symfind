@@ -265,4 +265,34 @@ TEST_F(ElfParserTest, DemanglesCxxSymbolNames)
     EXPECT_FALSE(found_raw_mangled);
 }
 
+TEST_F(ElfParserTest, ReportsFileOffsetsOnlyForFileBackedSymbols)
+{
+    auto obj = tmp_dir_ / "offset.o";
+    ASSERT_TRUE(compile_source("cc", "unsigned char in_file = 0xa7; int zero_initialized;\n",
+                               tmp_dir_ / "offset.c", obj));
+    const auto symbols = parse_all(obj.string());
+    ASSERT_TRUE(last_parse_succeeded_);
+    const auto initialized = find_symbol(symbols, "in_file");
+    const auto zero = find_symbol(symbols, "zero_initialized");
+    ASSERT_TRUE(initialized);
+    ASSERT_TRUE(zero);
+    EXPECT_TRUE(zero->metadata.is_defined);
+    EXPECT_EQ(zero->metadata.offset, 0U);
+    ASSERT_GT(initialized->metadata.offset, 0U);
+    std::ifstream bytes(obj, std::ios::binary);
+    bytes.seekg(initialized->metadata.offset);
+    EXPECT_EQ(bytes.get(), 0xa7);
+}
+
+TEST_F(ElfParserTest, HandlesTruncatedObjects)
+{
+    auto obj = tmp_dir_ / "truncated.o";
+    ASSERT_TRUE(compile_source("cc", "int external(void) { return 1; }\n", tmp_dir_ / "truncated.c", obj));
+    fs::resize_file(obj, 24);
+    std::string error;
+    EXPECT_TRUE(parse_all(obj.string(), never_ignore, &error).empty());
+    EXPECT_FALSE(last_parse_succeeded_);
+    EXPECT_FALSE(error.empty());
+}
+
 } // namespace SymFind

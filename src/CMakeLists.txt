@@ -1,6 +1,7 @@
 set(DEPENDENCIES
     -static
     ${LIBELF_STATIC_LIBRARY}
+    ${ZLIB_STATIC_LIBRARY}
     ${LIBM_STATIC_LIBRARY}
     ${zstd_LIBRARIES}
     re2::re2

@@ -22,6 +22,9 @@ if (NOT LIBELF_STATIC_LIBRARY)
     message(FATAL_ERROR "Couldn't find `libelf.a' library!")
 endif()
 
+# Static libelf uses zlib to read compressed ELF sections.
+find_library(ZLIB_STATIC_LIBRARY NAMES libz.a REQUIRED)
+
 # Find libm library
 find_library(LIBM_STATIC_LIBRARY
     NAMES libm.a

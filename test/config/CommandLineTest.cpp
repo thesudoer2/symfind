@@ -132,6 +132,17 @@ TEST_F(CommandLineTest, FreeRunHonorsRuntimeAndDefinedFilters)
     EXPECT_EQ(defined.output.find("symfind_imported"), std::string::npos);
 }
 
+TEST_F(CommandLineTest, CanSearchRawOrDemangledNames)
+{
+    const auto demangled = run({"-m", "free_run", "symfind_cpp_fixture(int)"});
+    ASSERT_EQ(demangled.status, 0) << demangled.output;
+    EXPECT_NE(demangled.output.find("symfind_cpp_fixture(int)"), std::string::npos);
+    const auto raw = run({"-m", "free_run", "--no-demangle", "_Z19symfind_cpp_fixturei"});
+    ASSERT_EQ(raw.status, 0) << raw.output;
+    EXPECT_NE(raw.output.find("_Z19symfind_cpp_fixturei"), std::string::npos);
+    EXPECT_EQ(run({"--no-demangle", "symfind_cpp_fixture"}).status, 1);
+}
+
 TEST_F(CommandLineTest, ReportsInvalidRegexMissingConfigurationAndMissingDatabase)
 {
     auto invalid_regex = run({"-r", "["});

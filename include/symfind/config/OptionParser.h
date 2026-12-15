@@ -42,6 +42,7 @@ struct ProgramOptions
     std::string config_file;
     std::string symbol;
     bool debug_mode = false;
+    bool demangle = true;
     bool show_version = false;
     bool print_help = false;
 };
