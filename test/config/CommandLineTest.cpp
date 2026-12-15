@@ -11,6 +11,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <symfind/database/Database.h>
+
 #include "TestDirectory.h"
 
 extern char **environ;
@@ -166,6 +168,49 @@ TEST_F(CommandLineTest, PrintsHelpAndVersionWithoutConfiguration)
     EXPECT_EQ(version.status, 0);
     EXPECT_NE(version.output.find("symfind version:"), std::string::npos);
     EXPECT_EQ(run({}, false).status, 1);
+}
+
+TEST_F(CommandLineTest, RejectsInvalidDatabaseHeadersAndBlockRanges)
+{
+    const auto built = run({"-m", "build_db"});
+    ASSERT_EQ(built.status, 0) << built.output;
+    std::ifstream input(database, std::ios::binary);
+    const std::string valid{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    ASSERT_GT(valid.size(), sizeof(Database::DatabaseHeader));
+    Database::DatabaseHeader saved{};
+    std::memcpy(&saved, valid.data(), sizeof(saved));
+    auto check = [&](auto header, std::string_view message) {
+        std::ofstream out(database, std::ios::binary);
+        out.write(reinterpret_cast<const char *>(&header), sizeof(header));
+        out.write(valid.data() + sizeof(header), valid.size() - sizeof(header));
+        out.close();
+        const auto result = run({"symfind_exported"});
+        EXPECT_EQ(result.status, 1) << result.output;
+        EXPECT_NE(result.output.find(message), std::string::npos) << result.output;
+    };
+
+    auto damaged = saved;
+    damaged.magic = 0;
+    check(damaged, "Bad magic");
+    damaged = saved;
+    damaged.version = 0;
+    check(damaged, "Bad version");
+    damaged = saved;
+    damaged.conf_block_length = valid.size() + 1;
+    check(damaged, "Invalid configuration block");
+    damaged = saved;
+    damaged.sym_index_hdr.symbol_index_compressed_offset = valid.size() + 1;
+    check(damaged, "Block exceeds file size");
+    damaged = saved;
+    ++damaged.file_table_hdr.file_names_uncompressed_length;
+    check(damaged, "Invalid compressed block size");
+    damaged = saved;
+    damaged.trigram_index_hdr.trigram_index_capacity = 3;
+    check(damaged, "Invalid trigram index size");
+    std::filesystem::resize_file(database, 1);
+    const auto truncated = run({"symfind_exported"});
+    EXPECT_EQ(truncated.status, 1);
+    EXPECT_NE(truncated.output.find("Truncated header"), std::string::npos);
 }
 
 } // namespace SymFind

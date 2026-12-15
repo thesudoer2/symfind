@@ -1,5 +1,6 @@
 #include <symfind/database/DatabaseReader.h>
 
+#include <bit>
 #include <format>
 #include <iostream>
 #include <numeric>
@@ -18,6 +19,16 @@
 namespace SymFind
 {
 
+namespace
+{
+
+bool contains_range(std::size_t size, std::uint64_t offset, std::uint64_t length)
+{
+    return offset <= size && length <= size - offset;
+}
+
+} // namespace
+
 DatabaseReader::DatabaseReader(ConfigParserPtr conf) noexcept : _conf(std::move(conf))
 {
 }
@@ -29,15 +40,12 @@ bool DatabaseReader::open(const std::string &db_path, std::string *err_msg) noex
 
 bool DatabaseReader::read_header(std::string *err_msg) noexcept
 {
-    if (!_mf)
+    if (_mf.size() < sizeof(Database::DatabaseHeader))
     {
-        SET_ERR_MSG(err_msg, std::strerror(_mf.get_errno()));
+        SET_ERR_MSG(err_msg, "DatabaseReader: Truncated header");
         return false;
     }
 
-    // Header is written raw (not compressed) at offset 0 -- mmap gives a
-    // page-aligned pointer, which trivially satisfies DatabaseHeader's
-    // alignment, so this reinterpret_cast is safe without any copying.
     _db_hdr = reinterpret_cast<const Database::DatabaseHeader *>(_mf.data()); // NOLINT
 
     if (static_cast<std::uint64_t>(_db_hdr->magic) != DATABASE_HEADER_MAGIC)
@@ -55,8 +63,13 @@ bool DatabaseReader::read_header(std::string *err_msg) noexcept
     return true;
 }
 
-bool DatabaseReader::read_conf_block(std::string */* err_msg */) noexcept
+bool DatabaseReader::read_conf_block(std::string *err_msg) noexcept
 {
+    if (!contains_range(_mf.size(), _db_hdr->conf_block_offset, _db_hdr->conf_block_length))
+    {
+        SET_ERR_MSG(err_msg, "DatabaseReader: Invalid configuration block");
+        return false;
+    }
     // NOLINTNEXTLINE
     _conf_block = std::string_view(reinterpret_cast<const char *>(_mf.data()) + _db_hdr->conf_block_offset,
                                    _db_hdr->conf_block_length);
@@ -69,14 +82,26 @@ bool DatabaseReader::read_conf_block(std::string */* err_msg */) noexcept
     return true;
 }
 
-bool DatabaseReader::read_zstd_dictionary(std::string */* err_msg */) noexcept
+bool DatabaseReader::read_zstd_dictionary(std::string *err_msg) noexcept
 {
-    if (_db_hdr->zstd_dictionary_length > 0)
+    const auto offset = _db_hdr->zstd_dictionary_offset;
+    const auto length = _db_hdr->zstd_dictionary_length;
+    if (length == 0)
     {
-        _with_dict_opt.ddict.reset(
-            ZSTD_createDDict(_mf.data() + _db_hdr->zstd_dictionary_offset, _db_hdr->zstd_dictionary_length)); // NOLINT
+        return true;
+    }
+    if (!contains_range(_mf.size(), offset, length))
+    {
+        SET_ERR_MSG(err_msg, "DatabaseReader: Invalid dictionary block");
+        return false;
     }
 
+    _with_dict_opt.ddict.reset(ZSTD_createDDict(_mf.data() + offset, length));
+    if (!_with_dict_opt.ddict)
+    {
+        SET_ERR_MSG(err_msg, "DatabaseReader: Could not create decompression dictionary");
+        return false;
+    }
     return true;
 }
 
@@ -96,6 +121,13 @@ bool DatabaseReader::read_file_table(std::string *err_msg) noexcept
 
     if (!decomp_res)
     {
+        return false;
+    }
+
+    if (_file_table_buf.size() % sizeof(FileTable) != 0 ||
+        _file_table_buf.size() / sizeof(FileTable) != ft_hdr.files_count)
+    {
+        SET_ERR_MSG(err_msg, "DatabaseReader: Invalid file table size");
         return false;
     }
 
@@ -137,6 +169,13 @@ bool DatabaseReader::read_path_table(std::string *err_msg) noexcept
         return false;
     }
 
+    if (_path_table_buf.size() % sizeof(PathIndex) != 0 ||
+        _path_table_buf.size() / sizeof(PathIndex) != pt_hdr.paths_count)
+    {
+        SET_ERR_MSG(err_msg, "DatabaseReader: Invalid path table size");
+        return false;
+    }
+
     _path_table = reinterpret_cast<const PathIndex *>(_path_table_buf.data()); // NOLINT
     _paths_count = _path_table_buf.size() / sizeof(PathIndex);
 
@@ -172,6 +211,13 @@ bool DatabaseReader::read_symbol_index(std::string *err_msg) noexcept
 
     if (!decomp_res)
     {
+        return false;
+    }
+
+    if (_symbol_index_buf.size() % sizeof(SymbolIndex) != 0 ||
+        _symbol_index_buf.size() / sizeof(SymbolIndex) != si_hdr.symbols_count)
+    {
+        SET_ERR_MSG(err_msg, "DatabaseReader: Invalid symbol index size");
         return false;
     }
 
@@ -226,6 +272,14 @@ bool DatabaseReader::read_trigram_index(std::string *err_msg) noexcept
         return false;
     }
 
+    if (!std::has_single_bit(tg_hdr.trigram_index_capacity) ||
+        _trigram_slots_buf.size() % sizeof(TrigramSlot) != 0 ||
+        _trigram_slots_buf.size() / sizeof(TrigramSlot) != tg_hdr.trigram_index_capacity)
+    {
+        SET_ERR_MSG(err_msg, "DatabaseReader: Invalid trigram index size");
+        return false;
+    }
+
     _trigram_slots = reinterpret_cast<const TrigramSlot *>(_trigram_slots_buf.data()); // NOLINT
     _trigram_capacity = tg_hdr.trigram_index_capacity;
 
@@ -239,6 +293,13 @@ bool DatabaseReader::read_trigram_index(std::string *err_msg) noexcept
 
     if (!decomp_res)
     {
+        return false;
+    }
+
+    if (_trigram_postings_buf.size() % sizeof(std::uint32_t) != 0 ||
+        _trigram_postings_buf.size() / sizeof(std::uint32_t) != tg_hdr.trigram_postings_count)
+    {
+        SET_ERR_MSG(err_msg, "DatabaseReader: Invalid trigram postings size");
         return false;
     }
 
@@ -316,66 +377,39 @@ std::optional<DatabaseReader::SymbolLookupResultList> DatabaseReader::find_symbo
     SymbolLookupResultList results;
     for (std::uint32_t sym_id : candidate_ids)
     {
-        if (sym_id >= db_rdr._symbols_count)
+        auto name = db_rdr.symbol_name_for(sym_id);
+        if (!name)
+        {
+            SET_ERR_MSG(err_msg, "DatabaseReader: Invalid symbol name");
+            return {};
+        }
+        if (search_type == StringComparatorType_DEFAULT && *name != symbol_name)
         {
             continue;
         }
-
-        const SymbolIndex& entry = db_rdr._symbol_index[sym_id]; // NOLINT
-
-        std::string_view name(db_rdr._symbol_names_buf.data() + entry.name_offset, entry.name_length); // NOLINT
-
-        if (search_type == StringComparatorType_DEFAULT && name != symbol_name)
+        auto refs = db_rdr.symbol_refs_for(sym_id);
+        if (!refs)
         {
-            continue;
+            SET_ERR_MSG(err_msg, "DatabaseReader: Invalid symbol metadata");
+            return {};
         }
 
-        SymbolLookupResult result;
-        result.symbol_name = std::string(name);
-
-        const auto* refs =
-            reinterpret_cast<const SymbolRef*>(db_rdr._symbol_metadata_buf.data() + entry.metadata_offset); // NOLINT
-
-        const std::uint32_t ref_count = entry.metadata_length / sizeof(SymbolRef);
-        for (std::uint32_t i = 0; i < ref_count; ++i)
+        SymbolLookupResult result{.symbol_name = std::string(*name), .references = {}};
+        for (const SymbolRef &ref : *refs)
         {
-            const SymbolRef& ref = refs[i]; // NOLINT
-            if (ref.file_id >= db_rdr._files_count)
-            {
-                continue;
-            }
-
-            // Symbol store filter
             if (const SymbolMetaData &metadata = ref.metadata;
-                ignore_entry(SymbolEntryView{.name = name, .metadata = &metadata}))
+                ignore_entry(SymbolEntryView{.name = *name, .metadata = &metadata}))
             {
                 continue;
             }
 
-            const FileTable& file_entry = db_rdr._file_table[ref.file_id]; // NOLINT
-
-            // NOLINTNEXTLINE
-            std::string_view file_name(db_rdr._file_names_buf.data() + file_entry.name_offset,
-                                       file_entry.name_length);
-
-            std::string full_path;
-            if (file_entry.path_id < db_rdr._paths_count)
+            auto path = db_rdr.file_path_for(ref.file_id);
+            if (!path)
             {
-                const PathIndex& path_entry = db_rdr._path_table[file_entry.path_id]; // NOLINT
-
-                // NOLINTNEXTLINE
-                std::string_view path_name(db_rdr._path_names_buf.data() + path_entry.name_offset,
-                                           path_entry.name_length);
-
-                full_path.assign(path_name);
-                if (!full_path.empty() && full_path.back() != '/')
-                {
-                    full_path += '/';
-                }
+                SET_ERR_MSG(err_msg, "DatabaseReader: Invalid file reference");
+                return {};
             }
-            full_path += std::string(file_name);
-
-            result.references.push_back(FileReference{.full_path = std::move(full_path), .metadata = ref.metadata});
+            result.references.push_back(FileReference{.full_path = std::move(*path), .metadata = ref.metadata});
         }
 
         if (search_type == StringComparatorType_DEFAULT || !result.references.empty())
@@ -447,7 +481,7 @@ std::span<const TrigramCode> DatabaseReader::lookup_trigram(TrigramCode code) no
 
     std::uint64_t idx = trigram_home_slot(code, trigram_capacity_bits);
 
-    while (true)
+    for (std::size_t probe = 0; probe < _trigram_capacity; ++probe)
     {
         const TrigramSlot &slot = _trigram_slots[idx]; // NOLINT
 
@@ -458,11 +492,82 @@ std::span<const TrigramCode> DatabaseReader::lookup_trigram(TrigramCode code) no
 
         if (slot.trigram_code == code)
         {
+            if (!contains_range(_trigram_postings_buf.size() / sizeof(std::uint32_t), slot.posting_offset,
+                                slot.posting_count))
+            {
+                return {};
+            }
             return {_trigram_postings + slot.posting_offset, slot.posting_count}; // NOLINT
         }
 
         idx = (idx + 1) & (_trigram_capacity - 1);
     }
+    return {};
+}
+
+std::optional<std::string_view> DatabaseReader::symbol_name_for(std::uint32_t id) const noexcept
+{
+    if (id >= _symbols_count)
+    {
+        return {};
+    }
+    const auto &symbol = _symbol_index[id];
+    if (!contains_range(_symbol_names_buf.size(), symbol.name_offset, symbol.name_length))
+    {
+        return {};
+    }
+    return std::string_view(_symbol_names_buf).substr(symbol.name_offset, symbol.name_length);
+}
+
+std::optional<std::span<const SymbolRef>> DatabaseReader::symbol_refs_for(std::uint32_t id) const noexcept
+{
+    if (id >= _symbols_count)
+    {
+        return {};
+    }
+    const auto &symbol = _symbol_index[id];
+    if (symbol.metadata_length % sizeof(SymbolRef) != 0 ||
+        !contains_range(_symbol_metadata_buf.size(), symbol.metadata_offset, symbol.metadata_length))
+    {
+        return {};
+    }
+    const auto *data = _symbol_metadata_buf.data() + symbol.metadata_offset;
+    const auto count = symbol.metadata_length / sizeof(SymbolRef);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const auto defined = static_cast<unsigned char>(
+            data[i * sizeof(SymbolRef) + offsetof(SymbolRef, metadata) + offsetof(SymbolMetaData, is_defined)]);
+        if (defined > 1)
+        {
+            return {};
+        }
+    }
+    return std::span<const SymbolRef>(reinterpret_cast<const SymbolRef *>(data), count);
+}
+
+std::optional<std::string> DatabaseReader::file_path_for(std::uint32_t id) const noexcept
+{
+    if (id >= _files_count)
+    {
+        return {};
+    }
+    const auto &file = _file_table[id];
+    if (file.path_id >= _paths_count || !contains_range(_file_names_buf.size(), file.name_offset, file.name_length))
+    {
+        return {};
+    }
+    const auto &path = _path_table[file.path_id];
+    if (!contains_range(_path_names_buf.size(), path.name_offset, path.name_length))
+    {
+        return {};
+    }
+    std::string full_path = _path_names_buf.substr(path.name_offset, path.name_length);
+    if (!full_path.empty() && full_path.back() != '/')
+    {
+        full_path += '/';
+    }
+    full_path.append(_file_names_buf, file.name_offset, file.name_length);
+    return full_path;
 }
 
 bool DatabaseReader::is_mapped_file_open(std::string *err_msg) noexcept
@@ -489,13 +594,20 @@ bool DatabaseReader::decompress_block(FileOffset compressed_data_offset,
         return false;
     }
 
-    // NOLINTNEXTLINE
-    return _zstd.decompress(_mf.data() + compressed_data_offset,
-                            compressed_data_len,
-                            uncompressed_data_len,
-                            out_buf,
-                            decomp_opts,
-                            err_msg);
+    if (!contains_range(_mf.size(), compressed_data_offset, compressed_data_len))
+    {
+        SET_ERR_MSG(err_msg, "DatabaseReader: Block exceeds file size");
+        return false;
+    }
+    const auto *data = _mf.data() + compressed_data_offset;
+    const auto frame_size = ZSTD_getFrameContentSize(data, compressed_data_len);
+    if (frame_size != uncompressed_data_len)
+    {
+        SET_ERR_MSG(err_msg, "DatabaseReader: Invalid compressed block size");
+        return false;
+    }
+    return _zstd.decompress(data, compressed_data_len, uncompressed_data_len, out_buf, decomp_opts, err_msg);
+
 }
 
 } // namespace SymFind

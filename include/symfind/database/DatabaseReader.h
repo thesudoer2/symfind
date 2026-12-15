@@ -68,6 +68,10 @@ private:
 
     std::span<const std::uint32_t> lookup_trigram(TrigramCode code) noexcept;
 
+    [[nodiscard]] std::optional<std::string_view> symbol_name_for(std::uint32_t id) const noexcept;
+    [[nodiscard]] std::optional<std::span<const SymbolRef>> symbol_refs_for(std::uint32_t id) const noexcept;
+    [[nodiscard]] std::optional<std::string> file_path_for(std::uint32_t id) const noexcept;
+
 private: // NOLINT
     MappedFile _mf;
     ConfigParserPtr _conf;
