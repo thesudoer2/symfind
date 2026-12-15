@@ -51,6 +51,7 @@ bool DictionaryBuilder::train(std::string &dictionary, std::string *err_msg) noe
     if (ZDICT_isError(dict_size) == 1)
     {
         SET_ERR_MSG(err_msg, ZDICT_getErrorName(dict_size));
+        dictionary.clear();
         return false;
     }
 
@@ -71,11 +72,11 @@ ZSTDCompressDictionaryPtr DictionaryBuilder::create_compression_dictionary(const
     return ZSTDCompressDictionaryPtr(ZSTD_createCDict(dict_buf, dict_size, compression_level));
 }
 
-ZSTDCompressDictionaryPtr DictionaryBuilder::create_decompression_dictionary(const void *dict_buf,
-                                                                             std::size_t dict_size,
-                                                                             int compression_level) noexcept
+ZSTDDecompressDictionaryPtr DictionaryBuilder::create_decompression_dictionary(const void *dict_buf,
+                                                                               std::size_t dict_size,
+                                                                               int) noexcept
 {
-    return ZSTDCompressDictionaryPtr(ZSTD_createCDict(dict_buf, dict_size, compression_level));
+    return ZSTDDecompressDictionaryPtr(ZSTD_createDDict(dict_buf, dict_size));
 }
 
 } // namespace SymFind

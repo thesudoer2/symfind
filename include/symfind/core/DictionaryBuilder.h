@@ -17,7 +17,7 @@ namespace SymFind
 class DictionaryBuilder : NoCopy, NoMove
 {
 public:
-    // TODO: Try "256 * 1024" to see whether the larger size provides a meaningful compression improvement or not.
+    // The default balances payload compression with the persisted dictionary size.
     explicit DictionaryBuilder(std::size_t max_dictionary_size = 128 * 1024 /* KiB */);
 
     void reserve(std::size_t samples) noexcept;
@@ -32,9 +32,10 @@ public:
                                                        std::size_t size,
                                                        int compression_level = 6) noexcept;
 
-    static ZSTDCompressDictionaryPtr create_decompression_dictionary(const void *dict,
-                                                       std::size_t size,
-                                                       int compression_level = 6) noexcept;
+    // Keep the optional third argument for callers of the original signature.
+    static ZSTDDecompressDictionaryPtr create_decompression_dictionary(const void *dict,
+                                                                       std::size_t size,
+                                                                       int = 6) noexcept;
 
 private:
     std::vector<char> _samples;

@@ -24,7 +24,7 @@ TEST(ZSTDCompressorTest, DictionaryRoundTripAndInvalidFrameRecovery)
     ZSTDCompressor codec;
     std::string input = "shared namespace prefix and symbol suffix";
     CompressionOptions compression{DictionaryBuilder::create_compression_dictionary(input.data(), input.size())};
-    DecompressionOptions decompression{ZSTDDecompressDictionaryPtr(ZSTD_createDDict(input.data(), input.size()))};
+    DecompressionOptions decompression{DictionaryBuilder::create_decompression_dictionary(input.data(), input.size())};
     ASSERT_TRUE(compression.cdict);
     ASSERT_TRUE(decompression.ddict);
     std::string compressed;

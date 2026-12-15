@@ -290,10 +290,7 @@ TEST(DictionaryBuilderTest, CreateDecompressionDictionaryFromValidDictReturnsNon
     std::string dict;
     ASSERT_TRUE(builder.train(dict, nullptr));
 
-    // Note: current implementation forwards to ZSTD_createCDict even for the
-    // decompression variant; the test documents that it still returns a
-    // non-null handle rather than asserting the ZSTD_DDict type.
-    auto ddict = DictionaryBuilder::create_decompression_dictionary(dict.data(), dict.size(), 3);
+    ZSTDDecompressDictionaryPtr ddict = DictionaryBuilder::create_decompression_dictionary(dict.data(), dict.size(), 3);
     EXPECT_NE(ddict, nullptr);
 
     auto ddict2 = DictionaryBuilder::create_decompression_dictionary(dict.data(), dict.size(), 6);

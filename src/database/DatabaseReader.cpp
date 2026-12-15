@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include <symfind/config/Config.h>
+#include <symfind/core/DictionaryBuilder.h>
 #include <symfind/database/Database.h>
 #include <symfind/utils/Global.h>
 #include <symfind/utils/Logger.h>
@@ -97,7 +98,7 @@ bool DatabaseReader::read_zstd_dictionary(std::string *err_msg) noexcept
         return false;
     }
 
-    _with_dict_opt.ddict.reset(ZSTD_createDDict(_mf.data() + offset, length));
+    _with_dict_opt.ddict = DictionaryBuilder::create_decompression_dictionary(_mf.data() + offset, length);
     if (!_with_dict_opt.ddict)
     {
         SET_ERR_MSG(err_msg, "DatabaseReader: Could not create decompression dictionary");

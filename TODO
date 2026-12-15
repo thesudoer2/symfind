@@ -4,7 +4,7 @@ github ci [done]
 readme
 logger [done]
 unit tests
-performance test
+performance test [done]
 ------------------------------------------------------------------------------------------------------------------------
 write readme
 how storing and finding a file and its metadata inside database happends? (a diagram or something visual that explains specifics about database details and how storing and finding object happens in it)
