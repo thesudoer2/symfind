@@ -14,6 +14,8 @@ include(Dependencies)
 
 add_subdirectory(src)
 
+option(ENABLE_TESTS "Build the GoogleTest executables" OFF)
 if (ENABLE_TESTS)
+    enable_testing()
     add_subdirectory(test)
 endif()

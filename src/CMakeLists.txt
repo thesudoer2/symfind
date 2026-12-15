@@ -14,11 +14,11 @@ set(DEPENDENCIES
 
 add_library(symfind_objects OBJECT)
 
-target_include_directories(symfind_objects PRIVATE
+target_include_directories(symfind_objects PUBLIC
     ${PROJECT_SOURCE_DIR}/include
 )
 
-target_link_libraries(symfind_objects PRIVATE
+target_link_libraries(symfind_objects PUBLIC
     ${DEPENDENCIES}
 )
 
@@ -27,7 +27,7 @@ target_compile_options(symfind_objects PRIVATE
     ${SYMFIND_BUILD_FLAGS}
 )
 
-target_link_options(symfind_objects PRIVATE
+target_link_options(symfind_objects INTERFACE
     -Wl,--as-needed
     -Wl,--no-copy-dt-needed-entries
     ${SYMFIND_LINK_FLAGS}
@@ -40,26 +40,11 @@ add_subdirectory(elf)
 add_subdirectory(filesystem)
 add_subdirectory(utils)
 
-add_executable(${PROGRAM_NAME}
-    Main.cpp
-    $<TARGET_OBJECTS:symfind_objects>
-)
-
-target_include_directories(${PROGRAM_NAME} PRIVATE
-    ${PROJECT_SOURCE_DIR}/include
-)
+add_executable(${PROGRAM_NAME} Main.cpp)
 
 target_compile_options(${PROGRAM_NAME} PRIVATE
     ${SYMFIND_WARNING_FLAGS}
     ${SYMFIND_BUILD_FLAGS}
 )
 
-target_link_options(${PROGRAM_NAME} PRIVATE
-    -Wl,--as-needed
-    -Wl,--no-copy-dt-needed-entries
-    ${SYMFIND_LINK_FLAGS}
-)
-
-target_link_libraries(${PROGRAM_NAME} PRIVATE
-    ${DEPENDENCIES}
-)
+target_link_libraries(${PROGRAM_NAME} PRIVATE symfind_objects)

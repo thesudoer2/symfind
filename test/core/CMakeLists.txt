@@ -1,11 +1,6 @@
-list(APPEND SYMFIND_TEST_SOURCES
-    ${CMAKE_CURRENT_SOURCE_DIR}/StringComparatorTest.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/DictionaryBuilderTest.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/TrigramTest.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/TrigramUtilsTest.cpp
-)
-
-set(SYMFIND_TEST_SOURCES
-    ${SYMFIND_TEST_SOURCES}
-    PARENT_SCOPE
+add_symfind_test_module(core
+    StringComparatorTest.cpp
+    DictionaryBuilderTest.cpp
+    TrigramTest.cpp
+    TrigramUtilsTest.cpp
 )

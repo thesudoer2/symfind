@@ -1,5 +1,7 @@
 #include <symfind/elf/ElfParser.h>
 
+#include "ElfParserInternal.h"
+
 #include <cstdlib>
 #include <cstring>
 
@@ -40,47 +42,27 @@ public:
 
 using ElfPtr = std::shared_ptr<Elf>;
 
-class Demangler final
+Demangler::Demangler() noexcept : _buffer_size(256), _buffer(static_cast<char *>(std::malloc(_buffer_size)))
 {
-public:
-    Demangler() noexcept : _buffer_size(256), _buffer(static_cast<char *>(std::malloc(_buffer_size)))
+}
+
+Demangler::~Demangler() noexcept
+{
+    std::free(_buffer);
+}
+
+std::string Demangler::demangle(const std::string &sym_name)
+{
+    int status = 0;
+    char *result = abi::__cxa_demangle(sym_name.c_str(), _buffer, &_buffer_size, &status);
+    if (status != 0 || result == nullptr)
     {
+        return sym_name;
     }
 
-    std::string demangle(const std::string& sym_name)
-    {
-        int status = 0;
-
-        char* result = abi::__cxa_demangle(
-            sym_name.c_str(),
-            _buffer,
-            &_buffer_size,
-            &status);
-
-        if (status != 0 || result == nullptr)
-        {
-            return std::string(sym_name);
-        }
-
-        _buffer = result;  // may have changed due to realloc
-        return result;
-    }
-
-    ~Demangler() noexcept
-    {
-        std::free(_buffer);
-    }
-
-    Demangler(const Demangler&) noexcept = delete;
-    Demangler(Demangler&&) noexcept = delete;
-
-    Demangler& operator=(const Demangler&) noexcept = delete;
-    Demangler& operator=(Demangler&&) noexcept = delete;
-
-private:
-    std::size_t _buffer_size = 0;
-    char* _buffer = nullptr;
-};
+    _buffer = result;
+    return result;
+}
 
 inline ElfPtr make_elf(Elf *raw)
 {

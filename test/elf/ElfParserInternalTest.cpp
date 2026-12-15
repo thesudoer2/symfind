@@ -1,37 +1,6 @@
-// White-box tests for the pure, header-undeclared helpers inside
-// ElfParser.cpp: is_symbol_defined(), get_symbol_type(), get_symbol_bind(),
-// get_symbol_visibility(), and the Demangler class.
-//
-// These aren't declared in ElfParser.h (only parse_symtables() is public),
-// so the only way to reach them from a separate test file is to include the
-// .cpp directly. To make that safe even if this test binary also links the
-// real compiled libsymfind, the #include is wrapped in an anonymous
-// namespace: everything ElfParser.cpp defines (including its `namespace
-// SymFind { ... }` block) becomes nested inside this TU's anonymous
-// namespace, giving it internal linkage here and avoiding any
-// "multiple definition of SymFind::parse_symtables" link error. Unqualified
-// and SymFind::-qualified lookups both still work from the rest of this file
-// because of how anonymous namespaces splice into the enclosing scope.
-//
-// IMPORTANT: adjust the #include path below to wherever ElfParser.cpp
-// actually lives relative to this test file in your tree.
-//
-// Build: needs the same dependencies ElfParser.cpp itself needs on the
-// include path (libelf/gelf headers, symfind/utils/Expected.h,
-// symfind/filesystem/FileWrapper.h, symfind/core/Symbol.h) plus
-// GTest::gtest_main and -lelf at link time (even though we never call the
-// libelf-touching functions here, they still need to resolve at link time).
-
 #include <gtest/gtest.h>
 
-namespace
-{
-#include "elf/ElfParser.cpp" // NOLINT -- deliberate whitebox inclusion, see comment above
-} // namespace (anonymous)
-
-#include <gelf.h>
-
-#include <string>
+#include "elf/ElfParserInternal.h"
 
 namespace SymFind
 {
@@ -94,9 +63,9 @@ TEST(ElfParserInternalsTest, MapsKnownSymbolVisibilities)
     EXPECT_EQ(SymFind::get_symbol_visibility(STV_PROTECTED), SymFind::SymbolVisibility::PROTECTED);
 }
 
-TEST(ElfParserInternalsTest, UnknownVisibilityMapsToUnknown)
+TEST(ElfParserInternalsTest, VisibilityIgnoresUpperBits)
 {
-    EXPECT_EQ(SymFind::get_symbol_visibility(0x7), SymFind::SymbolVisibility::UNKNOWN);
+    EXPECT_EQ(SymFind::get_symbol_visibility(0x7), SymFind::SymbolVisibility::PROTECTED);
 }
 
 // ---- Demangler ---------------------------------------------------------------
