@@ -2,6 +2,24 @@
 
 `symfind` is a C++20 command-line tool that locates function and object symbols in ELF files and static archives. Use it to find which library defines a symbol, locate an importing object, or search for a C++ name across a directory tree. Build a reusable compressed index for repeated lookups, or search a tree directly with `free_run`.
 
+## Install a release
+
+Linux x86-64 releases include a Debian package and a portable archive with the statically linked executable. [GitHub Releases](https://github.com/thesudoer2/symfind/releases/latest).
+
+For Debian or Ubuntu, install the downloaded package. It places the executable in `/usr/bin`, installs the default configuration, and creates the database directory.
+
+```sh
+sudo apt install ./symfind_0.2.0_amd64.deb
+symfind --version
+```
+
+To run from an extracted directory, download the corresponding archive and unpack it. The sample configuration is under `share/doc/symfind/examples/`. Pass your own configuration with `--config` to choose where to store the database.
+
+```sh
+tar -xzf symfind-0.2.0-linux-x86_64.tar.gz
+./symfind-0.2.0-linux-x86_64/bin/symfind --version
+```
+
 ## Build on Linux
 
 The project uses Linux `procfs`, POSIX file APIs, and libelf. The build requires CMake 3.22 or newer and a C++20 compiler and standard library with `std::format`. The GCC build is supported by CI. Ordinary binaries use static runtime dependencies. Sanitizer builds use the system allocator and dynamic sanitizer runtimes.
@@ -44,6 +62,17 @@ The CLI is `build_release/src/symfind` or `build_debug/src/symfind`. For `RelWit
 | `ENABLE_COVERAGE` | `OFF` | Instrument a GCC Debug build and add the `coverage` target |
 | `ENABLE_BENCHMARKS` | `OFF` | Add the performance workloads and `benchmark_symfind` target |
 | `SYMFIND_SANITIZER` | `none` | Select `address` for ASan plus UBSan, or `thread` for TSan |
+| `SYMFIND_VERSION` | `0.2.0` | Set the version reported by the CLI and used by release builds |
+
+### Package a release
+
+Run the packaging script after a Release build. It requires `dpkg-deb` and GNU `tar`. Use the version reported by the executable.
+
+```sh
+bash scripts/package-release.sh 0.2.0 build_release/src/symfind build_release/packages
+```
+
+Pushing a tag in the form `vMAJOR.MINOR.PATCH` runs the Release test suite, checks both packages, and attaches them to a GitHub release. The tag supplies the version reported by the released executable.
 
 ## Search a sample object
 

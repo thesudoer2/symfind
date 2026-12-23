@@ -1,0 +1,76 @@
+name: Release packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Read version from tag
+        id: version
+        run: |
+          version="${RELEASE_TAG#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a release tag in the form vMAJOR.MINOR.PATCH" >&2
+            exit 1
+          fi
+          printf 'number=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ libelf-dev zlib1g-dev ninja-build dpkg
+          python -m pip install 'conan>=2,<3'
+          conan profile detect
+      - name: Build and test
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.number }}
+        run: |
+          conan install . --output-folder build_conan --build=missing \
+            -s:h build_type=Release -s:h compiler.cppstd=20 \
+            -c 'tools.cmake.cmaketoolchain:user_presets='
+          cmake -S . -B build_release -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/build_conan/conan_toolchain.cmake" \
+            -DCMAKE_BUILD_TYPE=Release -DENABLE_TESTS=ON \
+            -DSYMFIND_VERSION="$RELEASE_VERSION"
+          cmake --build build_release --parallel 2
+          ctest --test-dir build_release --output-on-failure --no-tests=error
+      - name: Build and check release packages
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.number }}
+        run: |
+          output=build_release/packages
+          bash scripts/package-release.sh "$RELEASE_VERSION" build_release/src/symfind "$output"
+          unpacked=$(mktemp -d)
+          dpkg-deb --extract "$output"/*.deb "$unpacked/debian"
+          tar -xzf "$output"/*.tar.gz -C "$unpacked"
+          test -f "$unpacked/debian/etc/symfind/symfind.conf"
+          test -d "$unpacked/debian/var/lib/symfind"
+          test "$("$unpacked/debian/usr/bin/symfind" --version)" = "symfind version: $RELEASE_VERSION"
+          test "$("$unpacked"/symfind-*/bin/symfind --version)" = "symfind version: $RELEASE_VERSION"
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=(build_release/packages/*.deb build_release/packages/*.tar.gz)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag --generate-notes --title "symfind $RELEASE_TAG"
+          fi
