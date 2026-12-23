@@ -19,6 +19,8 @@ endif()
 
 add_library(symfind_objects OBJECT)
 
+target_compile_definitions(symfind_objects PRIVATE SYMFIND_VERSION="${PROJECT_VERSION}")
+
 target_include_directories(symfind_objects PUBLIC
     ${PROJECT_SOURCE_DIR}/include
 )

@@ -4,7 +4,6 @@
 #include <iostream>
 
 #include <symfind/core/StringComparator.h>
-#include <symfind/database/Database.h>
 
 namespace SymFind
 {
@@ -83,7 +82,7 @@ Examples:
 
 void show_version(const char *program_name) noexcept
 {
-    std::cout << program_name << " version: " << DATABASE_HEADER_VERSION_STR << '\n';
+    std::cout << program_name << " version: " << SYMFIND_VERSION << '\n';
 }
 
 RunningMethod parse_running_method(const std::string &value) noexcept

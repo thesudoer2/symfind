@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
-project(symfind LANGUAGES CXX)
+set(SYMFIND_VERSION "0.2.0" CACHE STRING "Version reported by the symfind executable")
+project(symfind VERSION "${SYMFIND_VERSION}" LANGUAGES CXX)
 
 set(PROGRAM_NAME ${PROJECT_NAME})
 
